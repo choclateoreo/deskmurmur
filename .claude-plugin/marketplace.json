@@ -1,0 +1,8 @@
+{
+  "name": "deskmurmur",
+  "description": "DeskMurmur, a voice box for Windows",
+  "owner": { "name": "choclateoreo" },
+  "plugins": [
+    { "name": "deskmurmur", "source": "./", "description": "Say \"Hey Claude\" and Claude does it on your Windows PC." }
+  ]
+}
