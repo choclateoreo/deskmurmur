@@ -10,7 +10,7 @@ Windows 10 (2004 or newer) or 11 only. On anything else, say so and stop.
 1. Find the folder with `Install.cmd`. As a plugin it is `${CLAUDE_PLUGIN_ROOT}`. If you are reading this on GitHub, first clone or download https://github.com/choclateoreo/deskmurmur into the user's Downloads folder.
 2. Tell the user in two or three lines what will happen, and wait for a yes:
    - it may install Python, FFmpeg and Claude Code with winget, and downloads a 78 MB speech model
-   - the app listens to the microphone for "Hey Claude", and Claude can then see the screen, click and type
+   - the app listens to the microphone for "Hey Claude", everything it hears while its box is open goes to Claude, and Claude can see the screen, click and type
    - what they ask counts toward their own Claude plan
 3. Open the installer in its own window with `explorer.exe "<folder>\Install.cmd"`, using backslashes. Do not run install.ps1 directly: started from the Claude desktop app, its shortcuts would be invisible to the rest of Windows.
 4. Ask the user to answer the questions in that window. If a browser opens, they sign in to Claude there themselves. Never ask for, type or read a password or code.

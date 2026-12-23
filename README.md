@@ -53,17 +53,17 @@ The app is built on your PC from the source in this repo.
 
 | To | Do this |
 |---|---|
-| Ask for something | Say "Hey Claude" or "Hey Jarvis" and what you want, or press Ctrl+Alt+T |
+| Open the box | Say "Hey Claude" or "Hey Jarvis" and what you want, press Ctrl+Alt+T, or open the app |
+| Ask or answer while the box is open | Just talk. An orange edge means it is listening |
 | Change your mind | Say "Hey Claude" again while it works |
-| Stop it | Press Ctrl+Alt+T, or the Stop button |
-| Answer a question it asks | "Hey Claude, yes" |
-| Put it away | Close. It keeps listening from the ^ arrow by the clock |
-| Turn listening off, change microphone, or quit | Menu |
+| Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
+| Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
+| Turn "Hey Claude" off, change microphone, or quit | Menu |
 
 ## Read this before you use it
 
 - **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords. Those are instructions to an AI, not a hard lock. Watch it.
-- **Anyone your microphone can hear can give it orders,** including a video on your speakers. Turn listening off when that matters.
+- **Anyone your microphone can hear can give it orders,** including a video on your speakers. While the box is open nobody has to say "Hey Claude", and a "yes" it overhears could count as your answer. It is told to ignore talk that is not meant for it, but it can get that wrong. Press Stop or Close when that matters.
 - Text on your screen could try to trick the AI. Don't use it around things you can't afford to get wrong.
 - It understands English only, and the small speech model mishears some words.
 - It reads normal apps well, and games badly.
@@ -71,13 +71,14 @@ The app is built on your PC from the source in this repo.
 ## Privacy
 
 - Your voice is turned into text on your PC. Sound is never saved or uploaded.
-- Only what you say after the wake phrase goes to Claude, with the screen text and small pictures Claude looks at to do the job.
+- **While the box is open and listening, everything it hears goes to Claude as text,** including other people in the room. While it is closed, only what you say after the wake phrase does.
+- Claude also gets the screen text and small pictures it looks at to do the job.
 - DeskMurmur has no server, no account and no tracking. Claude Code handles the sign-in, and DeskMurmur never sees your password.
 - Claude Code keeps its usual chat history on your PC.
 
 ## Usage
 
-Waiting for "Hey Claude" uses none of your plan. Requests do. It uses Claude Haiku, the small fast model, and reads the screen as text instead of sending constant screenshots. To use a stronger model, change `MODEL` at the top of `talk.pyw`.
+Waiting for "Hey Claude" uses none of your plan. Requests do, and so does background talk while the box is open, even when Claude ignores it. It uses Claude Haiku, the small fast model, and reads the screen as text instead of sending constant screenshots. To use a stronger model, change `MODEL` at the top of `talk.pyw`.
 
 ## How it works
 
