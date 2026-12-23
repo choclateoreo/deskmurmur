@@ -1,6 +1,6 @@
 {
   "name": "deskmurmur",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Say \"Hey Claude\" and Claude does it on your Windows PC. Adds a setup skill that installs the app and signs in to your own account.",
   "author": { "name": "choclateoreo" },
   "homepage": "https://github.com/choclateoreo/deskmurmur",

@@ -486,6 +486,10 @@ class Box:
             self.resume()
         elif kind == "done" and self.state == "working":
             chime("done")
+            if text.endswith("?"):  # a question always opens the box and the microphone for the answer
+                self.woken = self.woken or not self.visible
+                self.show()
+                self.paused = False
             self.rest(text)
 
     def toggle(self):
@@ -573,6 +577,15 @@ def check_listening():
     box.hide()
     hear("closed again")
     assert box.state == "idle" and len(sent) == 2
+    for reply, state in ("Done.", "idle"), ("Send it?", "listening"):
+        box.send("typed")
+        box.hide()  # closed while it works
+        box.handle("done", reply, 0)
+        assert box.state == state and box.visible == (state == "listening"), reply
+    box.toggle()
+    box.send("typed after Stop")
+    box.handle("done", "Which one?", 0)
+    assert box.state == "listening"
     chime = real[2]
     box.root.destroy()
 
