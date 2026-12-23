@@ -8,9 +8,25 @@ DeskMurmur is a small voice box that sits on top of your screen. It uses the Cla
 
 > **Unofficial.** DeskMurmur is a hobby project. It is not made, endorsed or supported by Anthropic. Claude is a trademark of Anthropic.
 
-## Install
+## What you need
 
-You need Windows 10 (2004 or newer) or 11, a microphone, and a paid Claude plan that includes Claude Code.
+- Windows 10 (2004 or newer) or 11, and a microphone
+- A paid Claude plan that includes Claude Code
+- The three free programs below
+
+**The easy way:** open **Install.cmd** and answer **y**. It installs whichever of these you are missing.
+
+**Or download them yourself,** then open Install.cmd again:
+
+| Program | Download | What to do |
+|---|---|---|
+| Python | [Python 3.12 for Windows](https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe) ([release page](https://www.python.org/downloads/release/python-31210/)) | Open it and choose **Install Now** |
+| FFmpeg, full version | [FFmpeg full build](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.7z) ([all builds](https://www.gyan.dev/ffmpeg/builds/)) | Open the file, go into its `bin` folder, and copy **ffmpeg.exe** next to Install.cmd. Windows 10 needs [7-Zip](https://www.7-zip.org/) to open it |
+| Claude Code | [Setup guide from Anthropic](https://code.claude.com/docs/en/setup) | Open PowerShell and run `irm https://claude.ai/install.ps1 \| iex` |
+
+Everything else, including the part that lets Claude see your screen, comes with DeskMurmur.
+
+## Install
 
 **Let Claude do it.** Send this to Claude Code, or to the Code tab of the Claude desktop app:
 
@@ -31,7 +47,7 @@ Set up DeskMurmur from https://github.com/choclateoreo/deskmurmur for me. Follow
 /plugin install deskmurmur@deskmurmur
 ```
 
-The installer asks before it adds anything you are missing (Python, FFmpeg, Claude Code). The app is built on your PC from the source in this repo.
+The app is built on your PC from the source in this repo.
 
 ## Use
 
@@ -69,7 +85,7 @@ microphone → FFmpeg's Whisper filter → Claude Code → `live-screen` (Window
 
 - `app/talk.pyw`: the box, wake phrase and requests. `python talk.pyw --selftest` in the installed folder checks the parts.
 - `app/DeskMurmur.cs`: the Windows app and its icon by the clock
-- `live-screen/`: the screen reader
+- `live-screen/`: Claude Live Screen, which lets Claude see and use the screen. Install.cmd builds it for you
 
 Remove it with **Uninstall.cmd**.
 

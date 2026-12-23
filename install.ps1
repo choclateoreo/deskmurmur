@@ -3,6 +3,7 @@ param([string]$App = "$HOME\DeskMurmur", [switch]$NoShortcuts)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell downloads very slowly while drawing a progress bar
 $result = "$HOME\deskmurmur-setup.txt"  # tells Claude how it went, when Claude started this
+$page = 'https://github.com/choclateoreo/deskmurmur#what-you-need'
 $modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin'
 $modelHash = '921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f'
 
@@ -13,7 +14,7 @@ function Quietly([scriptblock]$command) {  # Windows PowerShell treats anything 
 function Find-Python {
     $check = "import sys,os,tkinter,winsound; d=sys.base_prefix; n='python%d%d.dll'%sys.version_info[:2]; ok=sys.version_info>=(3,9) and sys.maxsize>2**32 and 'WindowsApps' not in d and os.path.exists(os.path.join(d,n)); print(d+'|'+n if ok else '')"
     $places = @(Get-Command python -All -ErrorAction SilentlyContinue | Where-Object Source -notlike '*WindowsApps*' | ForEach-Object Source) +
-        @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:LOCALAPPDATA\Python\pythoncore-3*\python.exe", "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
     foreach ($exe in $places) {
         $found = Quietly { & $exe -c $check }
         if ($found) { return $found }
@@ -21,7 +22,7 @@ function Find-Python {
 }
 function Find-FFmpeg {  # needs version 8 or newer, built with Whisper
     $places = @(Get-Command ffmpeg -All -ErrorAction SilentlyContinue | ForEach-Object Source) +
-        @(Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        @(Get-ChildItem "$PSScriptRoot\ffmpeg.exe", "$App\ffmpeg.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
     foreach ($exe in $places) {
         if ((Quietly { & $exe -hide_banner -filters }) -match '\swhisper\s') { return $exe }
     }
@@ -30,6 +31,17 @@ function Find-Claude {
     $found = Get-Command claude.exe -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }
     if (Test-Path "$HOME\.local\bin\claude.exe") { return "$HOME\.local\bin\claude.exe" }
+}
+function Get-Missing {
+    if (-not (Find-Python)) { 'Python 3.12' }
+    if (-not (Find-FFmpeg)) { 'FFmpeg 8 or newer, full version' }
+    if (-not (Find-Claude)) { 'Claude Code' }
+}
+function Stop-Missing {  # says what is missing, with a link to the downloads
+    $names = @(Get-Missing)
+    $text = "This PC is missing:`n`n- $($names -join "`n- ")`n`nGet it here, then open Install.cmd again:`n$page`n`nOpen that page now?"
+    if ((New-Object -ComObject WScript.Shell).Popup($text, 0, 'DeskMurmur setup', 0x40014) -eq 6) { Start-Process $page }  # Yes/No, error icon, on top
+    throw "Missing: $($names -join ', '). Get it at $page and open Install.cmd again."
 }
 function Get-SignedIn { [bool]((Quietly { & $claude auth status } | Out-String) -match '"loggedIn":\s*true') }
 function Build([string[]]$options) {
@@ -49,22 +61,18 @@ try {
     Write-Host "DeskMurmur setup`n" -ForegroundColor Cyan
 
     # 1. Programs it needs
-    $needed = [ordered]@{}
-    if (-not (Find-Python)) { $needed['Python.Python.3.12'] = 'Python 3.12' }
-    if (-not (Find-FFmpeg)) { $needed['Gyan.FFmpeg'] = 'FFmpeg (turns your voice into text on your PC)' }
-    if (-not (Find-Claude)) { $needed['Anthropic.ClaudeCode'] = "Claude Code (Anthropic's own program, which signs in to your account)" }
-    if ($needed.Count) {
-        Write-Host 'These free programs are needed and will be installed with winget, from Microsoft''s package list:'
-        $needed.Values | ForEach-Object { Write-Host "  - $_" }
-        if ((Read-Host 'Install them now? (y/n)') -notmatch '^y') { throw 'Setup was cancelled. Nothing was installed.' }
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw 'winget is missing. Install "App Installer" from the Microsoft Store, then run this again.' }
-        foreach ($id in $needed.Keys) { winget install --id $id --exact --source winget --accept-source-agreements --accept-package-agreements }
+    $needed = @(Get-Missing)
+    if ($needed) {
+        Write-Host 'These free programs are missing:'
+        $needed | ForEach-Object { Write-Host "  - $_" }
+        Write-Host "`ny = install them for me with winget, Microsoft's installer`nn = show me the download page"
+        if ((Read-Host 'Install them now? (y/n)') -notmatch '^y' -or -not (Get-Command winget -ErrorAction SilentlyContinue)) { Stop-Missing }
+        $ids = @{ Python = 'Python.Python.3.12'; FFmpeg = 'Gyan.FFmpeg'; Claude = 'Anthropic.ClaudeCode' }
+        foreach ($name in $needed) { winget install --id $ids[($name -split ' ')[0]] --exact --source winget --accept-source-agreements --accept-package-agreements }
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+        if (Get-Missing) { Stop-Missing }
     }
     $python = Find-Python; $ffmpeg = Find-FFmpeg; $claude = Find-Claude
-    foreach ($item in @(@($python, 'Python 3.9 or newer from python.org'), @($ffmpeg, 'FFmpeg 8 or newer with Whisper'), @($claude, 'Claude Code'))) {
-        if (-not $item[0]) { throw "$($item[1]) could not be found. Install it, then run this again." }
-    }
     $pythonFolder, $pythonDll = $python -split '\|'
 
     # 2. Your Claude account. Claude Code does the sign-in itself, this never sees your password.
@@ -109,6 +117,10 @@ try {
 
     # 6. Settings, keeping any you already have
     $settings = if (Test-Path "$App\settings.json") { Get-Content "$App\settings.json" -Raw -Encoding utf8 | ConvertFrom-Json } else { [pscustomobject]@{ wake = $true } }
+    if ($ffmpeg -eq "$PSScriptRoot\ffmpeg.exe") {  # keep it with the app, this folder may be deleted later
+        Copy-Item $ffmpeg $App -Force
+        $ffmpeg = "$App\ffmpeg.exe"
+    }
     $settings | Add-Member ffmpeg $ffmpeg -Force
     $settings | ConvertTo-Json | Set-Content "$App\settings.json" -Encoding utf8
 

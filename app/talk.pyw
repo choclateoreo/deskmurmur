@@ -20,9 +20,11 @@ try:
 except (OSError, ValueError):
     settings = {}  # first run
 FFMPEG = settings.get("ffmpeg", "")
-FFMPEG = FFMPEG if Path(FFMPEG).is_file() else "ffmpeg"
+if not Path(FFMPEG).is_file():
+    FFMPEG = str(HERE / "ffmpeg.exe") if (HERE / "ffmpeg.exe").is_file() else "ffmpeg"
 # Not an npm claude.cmd: that would cut the prompt at its first line break.
 CLAUDE = shutil.which("claude.exe") or str(Path.home() / ".local/bin/claude.exe")
+DOWNLOADS = "https://github.com/choclateoreo/deskmurmur#what-you-need"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 CHUNK = 3200                # bytes in 0.1 s of 16 kHz mono 16-bit sound
 PAUSE = 13                  # chunks of silence that end a request; shorter cuts off "...but don't send it"
@@ -47,6 +49,21 @@ user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 kernel32.CreateEventW.restype = wintypes.HANDLE
 kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+
+
+def missing():
+    """The programs this needs that are not on this PC, or are too old."""
+    names = []
+    try:
+        filters = subprocess.run([FFMPEG, "-hide_banner", "-filters"], stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW).stdout
+    except OSError:
+        filters = ""
+    if " whisper " not in filters:
+        names.append("FFmpeg 8 or newer, full version")
+    if not Path(CLAUDE).is_file():
+        names.append("Claude Code")
+    return names
 
 
 def mics():
@@ -580,4 +597,10 @@ if __name__ == "__main__":
         selftest()
     else:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        Box("--background" in sys.argv).root.mainloop()
+        if names := missing():
+            text = "DeskMurmur can't start, because this PC is missing:\n\n- " + "\n- ".join(names)
+            text += f"\n\nGet it here, then open Install.cmd again:\n{DOWNLOADS}\n\nOpen that page now?"
+            if user32.MessageBoxW(None, text, "DeskMurmur", 0x40014) == 6:  # Yes/No, error icon, on top
+                os.startfile(DOWNLOADS)
+        else:
+            Box("--background" in sys.argv).root.mainloop()

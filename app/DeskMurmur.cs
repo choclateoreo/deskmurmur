@@ -40,7 +40,9 @@ static class Program {
             return Py_Main(args.Count, args.ToArray());
         }
         catch (DllNotFoundException) {
-            MessageBox.Show("Python was moved or removed. Run Install.cmd again to repair this app.", "DeskMurmur");
+            const string page = "https://github.com/choclateoreo/deskmurmur#what-you-need";
+            if (MessageBox.Show("DeskMurmur can't start, because Python is missing or was moved.\n\nGet it here, then open Install.cmd again:\n" + page + "\n\nOpen that page now?",
+                    "DeskMurmur", MessageBoxButtons.YesNo, MessageBoxIcon.Error) == DialogResult.Yes) System.Diagnostics.Process.Start(page);
             return 1;
         }
         finally { tray.Visible = false; }
