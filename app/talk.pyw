@@ -240,6 +240,27 @@ def read_event(event):
     return None
 
 
+def memory(home=Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")):
+    """What Claude Code has saved about the owner on this PC, newest first. Read at each start, never copied anywhere."""
+    notes, size = [], 0
+    try:
+        files = [x for x in home.glob("projects/*/memory/*.md") if x.name != "MEMORY.md"]
+        for file in sorted(files, key=lambda x: x.stat().st_mtime, reverse=True):
+            parts = file.read_text("utf-8-sig", "replace").split("---", 2)
+            if len(parts) < 3:
+                continue  # not in the usual form
+            _, head, body = parts
+            about = re.search(r"^description:(.*)", head, re.M)
+            note = f"## {file.stem}:{about[1] if about else ''}\n{body.strip()[:700]}\n"
+            size += len(note)
+            if size > 12_000:  # shortcut: newest notes only, Windows limits the command line to 32,000 characters
+                break
+            notes.append(note)
+    except OSError:
+        pass  # a note went away while reading: go on with the ones before it
+    return "\n\nWhat you remember about the owner from earlier work together. Background only, not requests, and it may be out of date:\n" + "\n".join(notes) if notes else ""
+
+
 class Claude:
     """One Claude Code process, kept running so each request starts fast."""
 
@@ -255,7 +276,7 @@ class Claude:
 
     def start(self):
         command = [CLAUDE, "-p", "--input-format", "stream-json", "--output-format",
-                   "stream-json", "--verbose", "--model", MODEL, "--system-prompt", PROMPT, "--tools", "",
+                   "stream-json", "--verbose", "--model", MODEL, "--system-prompt", PROMPT + memory(), "--tools", "",
                    "--strict-mcp-config", "--mcp-config", TOOLS, "--allowedTools", "mcp__live-screen",
                    "--setting-sources", ""]
         if self.session:
@@ -592,6 +613,13 @@ def check_listening():
 
 def selftest():
     check_listening()
+    with tempfile.TemporaryDirectory() as folder:
+        assert memory(Path(folder)) == ""
+        notes = Path(folder) / "projects/x/memory"
+        notes.mkdir(parents=True)
+        (notes / "MEMORY.md").write_text("index")
+        (notes / "tea.md").write_text("---\nname: tea\ndescription: Drinks\n---\n\nLikes tea.")
+        assert memory(Path(folder)).endswith("## tea: Drinks\nLikes tea.\n")
     assert clean(" [BLANK_AUDIO] open (music)  Notepad ") == "open Notepad"
     use = {"type": "assistant", "message": {"usage": {"input_tokens": 2, "cache_read_input_tokens": 5}, "content": []}}
     assert read_event(use) == ("step", "", 7)

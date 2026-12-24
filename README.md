@@ -73,6 +73,7 @@ The app is built on your PC from the source in this repo.
 - Your voice is turned into text on your PC. Sound is never saved or uploaded.
 - **While the box is open and listening, everything it hears goes to Claude as text,** including other people in the room. While it is closed, only what you say after the wake phrase does.
 - Claude also gets the screen text and small pictures it looks at to do the job.
+- If Claude Code has saved memory notes about you on your PC, DeskMurmur gives the newest ones to Claude so it knows you. They are read at start and never copied or put in this repo.
 - DeskMurmur has no server, no account and no tracking. Claude Code handles the sign-in, and DeskMurmur never sees your password.
 - Claude Code keeps its usual chat history on your PC.
 
