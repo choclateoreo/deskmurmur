@@ -4,8 +4,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell downloads very slowly while drawing a progress bar
 $result = "$HOME\deskmurmur-setup.txt"  # tells Claude how it went, when Claude started this
 $page = 'https://github.com/choclateoreo/deskmurmur#what-you-need'
-$modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin'
-$modelHash = '921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f'
+$modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1'
+$models = @(  # the quick one listens for "Hey Claude", the better one hears requests
+    @{ File = 'model.bin'; Name = 'ggml-tiny.en.bin'; MB = 78; Hash = '921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f' }
+    @{ File = 'base.bin'; Name = 'ggml-base.en.bin'; MB = 148; Hash = 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002' }
+)
 
 function Quietly([scriptblock]$command) {  # Windows PowerShell treats anything a program writes to stderr as a failure
     $ErrorActionPreference = 'Continue'
@@ -107,12 +110,14 @@ try {
         Build (@('/target:library', "/out:$App\live-screen\ClaudeLiveScreen.Ocr.dll") + $references + "$PSScriptRoot\live-screen\ocr\OcrWinRT.cs") | Out-Null
     } catch { Write-Host 'Using the slower text recognition.' }
 
-    # 5. The speech model, checked against its known fingerprint
-    $model = "$App\model.bin"
-    if (-not (Test-Path $model) -or (Get-FileHash $model).Hash -ne $modelHash) {
-        Write-Host 'Downloading the speech model (78 MB)...'
-        Invoke-WebRequest $modelUrl -OutFile $model -UseBasicParsing
-        if ((Get-FileHash $model).Hash -ne $modelHash) { Remove-Item $model; throw 'The speech model did not download correctly. Run this again.' }
+    # 5. The speech models, checked against their known fingerprints
+    foreach ($model in $models) {
+        $file = "$App\$($model.File)"
+        if (-not (Test-Path $file) -or (Get-FileHash $file).Hash -ne $model.Hash) {
+            Write-Host "Downloading a speech model ($($model.MB) MB)..."
+            Invoke-WebRequest "$modelUrl/$($model.Name)" -OutFile $file -UseBasicParsing
+            if ((Get-FileHash $file).Hash -ne $model.Hash) { Remove-Item $file; throw 'A speech model did not download correctly. Run this again.' }
+        }
     }
 
     # 6. Settings, keeping any you already have

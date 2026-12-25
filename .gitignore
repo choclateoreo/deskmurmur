@@ -1,5 +1,6 @@
 settings.json
 model.bin
+base.bin
 *.exe
 *.dll
 __pycache__/

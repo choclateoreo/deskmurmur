@@ -54,7 +54,8 @@ The app is built on your PC from the source in this repo.
 | To | Do this |
 |---|---|
 | Open the box | Say "Hey Claude" or "Hey Jarvis" and what you want, press Ctrl+Alt+T, or open the app |
-| Ask or answer while the box is open | Just talk. An orange edge means it is listening |
+| Ask or answer while the box is open | Just talk. An orange edge means it is listening. If you pause to think, go on within about three seconds and it adds that to your request |
+| Update | Download the ZIP again and open Install.cmd |
 | Change your mind | Say "Hey Claude" again while it works |
 | Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
 | Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
@@ -65,7 +66,7 @@ The app is built on your PC from the source in this repo.
 - **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords. Those are instructions to an AI, not a hard lock. Watch it.
 - **Anyone your microphone can hear can give it orders,** including a video on your speakers. While the box is open nobody has to say "Hey Claude", and a "yes" it overhears could count as your answer. It is told to ignore talk that is not meant for it, but it can get that wrong. Press Stop or Close when that matters.
 - Text on your screen could try to trick the AI. Don't use it around things you can't afford to get wrong.
-- It understands English only, and the small speech model mishears some words.
+- It understands English only, and can mishear words, mostly when there is noise. If it hears badly, pick the microphone closest to your mouth under Menu.
 - It reads normal apps well, and games badly.
 
 ## Privacy
@@ -93,4 +94,4 @@ Remove it with **Uninstall.cmd**.
 
 ## Licence
 
-[MIT](LICENSE). Downloaded separately at install: the [Whisper tiny.en model](https://huggingface.co/ggerganov/whisper.cpp) (MIT), and if you need them Python, FFmpeg and Claude Code under their own licences.
+[MIT](LICENSE). Downloaded separately at install: the [Whisper tiny.en and base.en models](https://huggingface.co/ggerganov/whisper.cpp) (MIT), and if you need them Python, FFmpeg and Claude Code under their own licences.

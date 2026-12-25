@@ -4,7 +4,7 @@ mic -> sentences -> FFmpeg's Whisper filter (all on this PC) -> Claude Code -> l
 While the box is open, everything it hears goes to Claude. While it is closed, only what follows the wake phrase does. Run "python talk.pyw --selftest" to check the parts.
 install.ps1 turns this into the DeskMurmur app.
 """
-import array, collections, ctypes, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, tkinter as tk, wave, winsound
+import array, collections, ctypes, json, os, queue, random, re, shutil, subprocess, sys, tempfile, threading, time, tkinter as tk, wave, winsound
 from ctypes import wintypes
 from pathlib import Path
 
@@ -27,7 +27,8 @@ CLAUDE = shutil.which("claude.exe") or str(Path.home() / ".local/bin/claude.exe"
 DOWNLOADS = "https://github.com/choclateoreo/deskmurmur#what-you-need"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 CHUNK = 3200                # bytes in 0.1 s of 16 kHz mono 16-bit sound
-PAUSE = 13                  # chunks of silence that end a request; shorter cuts off "...but don't send it"
+PAUSE = 10                  # chunks of silence that end a sentence
+MORE = 2500                 # ms after that in which going on talking still adds to the same request
 # How the speech model tends to spell the two names, only at the start of a sentence.
 WAKE = re.compile(r"(?:^|[.?!]\s+)\W*(?:hey|hay|hi|ok|okay)\W+(?:claude?|cloud|clod|clawed|jarvis|jervis)\b[\s,.!?-]*(.*)", re.I | re.S)
 PROMPT = """You operate this Windows PC for its owner, who talks to you by voice. Use the live-screen tools.
@@ -35,6 +36,8 @@ PROMPT = """You operate this Windows PC for its owner, who talks to you by voice
 - To open an app: key "Win", type its name, key "Enter", then check it opened.
 - The microphone stays on, so you also get talk that is not for you, such as other people, calls or videos. If a message is clearly not a request, a question or an answer to you, do nothing and reply with only: -
 - Requests are speech to text, so expect misheard words. If a request is unclear, ask instead of guessing.
+- If a message clearly stops in the middle of a sentence, the rest is on its way: do nothing yet and reply with only: -
+- If a request repeats the one before it with more added, the owner paused and went on talking. Do the whole request, without redoing what you already did.
 - Do only what was asked, check it worked, then stop. Reply in one or two short plain sentences, with no markdown, tool names or ids.
 - STOP and ask first, naming exactly what you are about to do, before you send or post anything, submit a form, delete or overwrite something, close unsaved work, install or download anything, change settings, or accept terms. Continue only after the owner clearly says yes to it in their next message.
 - Never buy anything or move money, never enter passwords, codes or card details, and never answer permission prompts, including those in Claude apps. Leave those to the owner.
@@ -79,23 +82,30 @@ class Cutter:
     """Cuts a stream of 0.1 s chunks into sentences at the pauses."""
 
     def __init__(self):
-        self.floor = 30.0
+        self.levels = collections.deque([30.0], maxlen=100)
         self.reset()
 
     def reset(self):
-        self.before, self.words, self.loud, self.quiet = collections.deque(maxlen=5), [], 0, 0
+        self.before, self.words, self.loud, self.quiet, self.peaks = collections.deque(maxlen=5), [], 0, 0, [0, 0, 0]
 
     def feed(self, chunk):
         samples = array.array("h", chunk)
         level = (sum(x * x for x in samples) / len(samples)) ** 0.5
-        loud = level > max(120, self.floor * 3)
-        self.floor += (level - self.floor) * (0.005 if loud else 0.1)  # learns the room's background noise
+        self.levels.append(level)
+        # Background noise is what is left in the gaps between words. An average would slowly count the voice as noise.
+        floor = sorted(self.levels)[len(self.levels) // 10]
+        peak, limit = self.peaks[0], floor * 2.5
+        if floor < peak * 0.7:  # uneven, so it's a voice and not a fan; a loud one with no gaps must not count as background
+            limit = min(limit, peak * 0.5)
+        # Much quieter than the voice, such as a TV behind it, isn't the voice either. The third peak, so one bang doesn't count.
+        loud = level > max(90, limit, peak * 0.12)
         if not self.words:
             self.before.append(chunk)
             if loud:
-                self.words, self.loud = list(self.before), 1
+                self.words, self.loud, self.peaks = list(self.before), 1, [0, 0, level]
             return None
         self.words.append(chunk)
+        self.peaks = sorted([*self.peaks, level])[1:]
         self.loud += loud
         self.quiet = 0 if loud else self.quiet + 1
         return self.take() if self.quiet >= PAUSE or len(self.words) >= 600 else None
@@ -180,19 +190,20 @@ def clean(text):
 class Whisper:
     """Turns sound into text. The next FFmpeg is always started ahead with the model loaded, which halves the wait."""
 
-    def __init__(self):
+    def __init__(self, model="model.bin"):
+        self.model = model
         self.ready = self.load()
 
     def load(self):
-        # shortcut: tiny English-only model on the CPU, swap model.bin for ggml-base.en or larger if it mishears you
+        # shortcut: English-only models on the CPU, swap base.bin for ggml-small.en if it mishears you and the PC is fast
         proc = subprocess.Popen(
             [FFMPEG, "-hide_banner", "-loglevel", "error", "-filter_threads", "4", "-probesize", "32", "-f", "s16le",
              "-ar", "16000", "-ac", "1", "-i", "-", "-af",
-             "whisper=model=model.bin:language=en:queue=30:use_gpu=false:destination=-", "-f", "null", "-"],
+             f"whisper=model={self.model}:language=en:queue=30:use_gpu=false:destination=-", "-f", "null", "-"],
             cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            creationflags=NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)  # games come first
+            creationflags=NO_WINDOW)  # normal priority: any lower and a busy PC makes you wait
         try:
-            proc.stdin.write(bytes(CHUNK * 2))  # FFmpeg loads the model at the first sound, so give it some silence
+            proc.stdin.write(bytes(CHUNK))  # FFmpeg starts at the first sound, so give it silence; more would block until it has started
             proc.stdin.flush()
         except OSError:
             pass  # it closed early, and hear() reports why
@@ -317,6 +328,7 @@ class Box:
         # DeskMurmur.exe sets these when the app is opened again or its icon by the clock is used
         self.open_asked, self.quit_asked = (kernel32.CreateEventW(None, False, False, name) for name in ("DeskMurmur", "DeskMurmurQuit"))
         self.state, self.context, self.job, self.visible, self.woken, self.paused = "idle", 0, 0, True, False, False
+        self.request, self.parts = "", 0  # what Claude is working on, and how many sentences may still be added to it
         self.settings = {"mic": "", "wake": True, **settings}
         self.claude = Claude(lambda *message: self.events.put(message))
         self.ears = Ears(self.sentence, self.start, lambda text: self.events.put(("note", text, 0)))
@@ -406,7 +418,8 @@ class Box:
         listening = state == "listening"
         edge = ACCENT if listening else BACK  # an orange edge means that what you say goes to Claude
         self.root.config(highlightbackground=edge, highlightcolor=edge)
-        self.ears.listen(state in ("listening", "hearing") or self.wake.get(), self.mic.get(), self.job if listening else None)
+        command = self.job if state in ("listening", "hearing") or state == "working" and self.parts else None
+        self.ears.listen(command is not None or self.wake.get(), self.mic.get(), command)
 
     def resume(self):
         """The microphone is open whenever the box is, unless Stop was pressed. Otherwise only the wake phrase counts."""
@@ -442,11 +455,20 @@ class Box:
             self.heard.put((sound, None, "called"))
 
     def understand(self):
-        whisper, guess = Whisper(), ""
+        quick, guess, slow = Whisper(), "", 0
+        good = Whisper("base.bin") if (HERE / "base.bin").is_file() else quick  # hears requests better, takes longer
         while True:
             sound, command, kind = self.heard.get()
+            if kind == "guess" and not self.heard.empty() and self.heard.queue[0][0] != SAME:
+                continue  # already out of date, so a slow PC doesn't fall behind
             try:
-                text = guess if sound == SAME else whisper.hear(sound)
+                started = time.monotonic()
+                text = guess if sound == SAME else (quick if command is None else good).hear(sound)
+                if command is not None and sound != SAME:
+                    slow = slow + 1 if time.monotonic() - started > 3 else 0
+                    if slow == 2 and good is not quick:  # this PC is too slow for the better model
+                        good.ready.kill()
+                        good = quick
             except Exception as error:
                 if command is not None:
                     self.events.put(("failed", f"I couldn't turn that into text: {error}", command))
@@ -481,20 +503,28 @@ class Box:
         elif kind == "note":
             self.say(text)
         elif kind == "wake" and self.state == "listening":
-            self.send(text)  # the whole request was over before the name was recognized
+            self.send(text, 3)  # the whole request was over before the name was recognized
         elif kind in ("called", "wake") and self.wake.get() and self.state in ("idle", "working"):
             if self.state == "working":
                 self.claude.stop()  # steer: the new request replaces the one in progress
             chime("listening")
             self.listen()
             if kind == "wake":
-                self.send(text)
+                self.send(text, 3)
         elif kind == "captured" and mine and self.state == "listening":
             self.set_state("hearing")
-        elif kind == "heard" and mine and self.state == "hearing":
-            request = after_wake(text)
-            self.resume()
-            self.send(text if request is None else request)  # nothing to send after a noise or only the name
+        elif kind == "heard" and self.state != "idle" and (mine or extra == self.job - 1 and self.state == "listening"):
+            request = after_wake(text)  # the job before: said while Claude was finishing or a noise was being checked
+            words = text if request is None else request
+            if self.state == "working":
+                if words and self.parts:  # you went on after a pause, so start again with all of it
+                    self.claude.stop()
+                    self.set_state("hearing")
+                    self.send(words if request else f"{self.request} {words}", self.parts - 1)
+            elif words:
+                self.send(words, 3)
+            elif self.state == "hearing":
+                self.resume()  # a noise or only the name
         elif kind == "failed" and mine and self.state == "hearing":
             self.rest(text)
         elif kind == "step" and self.state == "working":
@@ -530,11 +560,25 @@ class Box:
         self.say(*(("Listening...", DIM) if self.mic.get() else (NO_MIC, TEXT)))
         self.resume()
 
-    def send(self, text):
+    def no_more(self, request):
+        """Stop adding to this request, once the sentence being said is over."""
+        if self.state == "working" and self.request is request:
+            if self.ears.cutter.words and self.parts:
+                self.root.after(200, self.no_more, request)
+            else:
+                self.parts = 0
+                self.set_state("working")
+
+    def send(self, text, parts=0):
+        """parts is how many more spoken sentences may still be added to this request."""
         text = text.strip()
         if not text or self.state == "working":
             return
-        self.job += 1
+        self.request, self.parts = text, parts
+        if parts:
+            self.root.after(MORE, self.no_more, text)
+        else:
+            self.job += 1  # drop a sentence that is still being turned into text
         self.entry.delete(0, "end")
         if self.context > MAX_CONTEXT:
             self.claude.stop(forget=True)
@@ -583,7 +627,13 @@ def check_listening():
     hear("")
     assert box.state == "listening" and not sent  # only the name, then a noise
     hear("Hey Claude, one")
+    hear("")
+    hear("more")  # went on after a pause
+    assert box.state == "working" and sent == ["one", "one more"]
+    hear("Hey Claude, one")  # said something else instead
+    box.no_more(box.request)
     hear("while working")
+    del sent[:2]
     assert box.state == "working" and sent == ["one"]
     box.handle("done", "Which one?", 0)
     hear("Yes.")  # an answer without the name
@@ -639,9 +689,22 @@ def selftest():
                         "Hey Claude, which window is open right now?<break time=\"1500ms\"/>Hey Jarvis.</speak>'); $s.Dispose()"], check=True)
         with wave.open(str(wav)) as sound:
             stream = bytes(CHUNK * 10) + sound.readframes(sound.getnframes()) + bytes(CHUNK * 15)
+    cutter, noise = Cutter(), random.Random(1)
+    voice = [array.array("h", (int(noise.gauss(0, 3000 if i % 8 else 200)) for _ in range(CHUNK // 2))).tobytes() for i in range(200)]
+    murmur = [array.array("h", (int(noise.gauss(0, 250)) for _ in range(CHUNK // 2))).tobytes() for _ in range(40)]
+    boosted = [array.array("h", [noise.choice((15000, 22000, 28000))] * (CHUNK // 2)).tobytes() for _ in range(200)]
+    fan = [array.array("h", (int(noise.gauss(0, 400)) for _ in range(CHUNK // 2))).tobytes() for _ in range(150)]
+    for talk in voice, boosted:  # 20 s of talking stays whole, and a TV in the background doesn't hold up the end
+        cutter = Cutter()
+        cuts = [i for i, x in enumerate(talk + murmur) if cutter.feed(x)]
+        assert cuts == [199 + PAUSE], cuts
+    cutter = Cutter()
+    for x in fan:
+        cutter.feed(x)
+    assert not cutter.words  # a fan that starts up is soon ignored
     cutter = Cutter()
     sentences = [x for i in range(0, len(stream) - CHUNK + 1, CHUNK) if (x := cutter.feed(stream[i:i + CHUNK]))]
-    whisper = Whisper()
+    whisper = Whisper("base.bin" if (HERE / "base.bin").is_file() else "model.bin")
     heard = [whisper.hear(x) for x in sentences]
     whisper.ready.kill()
     print("heard:", heard)
