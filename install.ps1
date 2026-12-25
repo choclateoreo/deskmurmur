@@ -95,6 +95,7 @@ try {
     Write-Host "`nBuilding the app..."
     New-Item -ItemType Directory -Force "$App\live-screen" | Out-Null
     Copy-Item "$PSScriptRoot\app\*" $App -Force
+    Copy-Item "$PSScriptRoot\.claude-plugin\plugin.json" $App -Force  # its version is how the app knows when it is out of date
     Copy-Item "$PSScriptRoot\live-screen\ocr\ocr.ps1" "$App\live-screen" -Force
     $net = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
     $csc = "$net\csc.exe"

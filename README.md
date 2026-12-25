@@ -55,11 +55,19 @@ The app is built on your PC from the source in this repo.
 |---|---|
 | Open the box | Say "Hey Claude" or "Hey Jarvis" and what you want, press Ctrl+Alt+T, or open the app |
 | Ask or answer while the box is open | Just talk. An orange edge means it is listening. If you pause to think, go on within about three seconds and it adds that to your request |
-| Update | Download the ZIP again and open Install.cmd |
 | Change your mind | Say "Hey Claude" again while it works |
 | Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
 | Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
 | Turn "Hey Claude" off, change microphone, or quit | Menu |
+
+## Update
+
+The box shows a button when a newer version is out. Versions before 1.4.0 can't do that, so update those once by hand:
+
+1. [Download the newest ZIP](https://github.com/choclateoreo/deskmurmur/archive/refs/heads/main.zip) and extract it.
+2. Double-click **Install.cmd**. Your settings are kept.
+
+If you added it as a Claude Code plugin, run `/plugin marketplace update deskmurmur`, then `/deskmurmur:setup`.
 
 ## Read this before you use it
 
@@ -75,6 +83,7 @@ The app is built on your PC from the source in this repo.
 - **While the box is open and listening, everything it hears goes to Claude as text,** including other people in the room. While it is closed, only what you say after the wake phrase does.
 - Claude also gets the screen text and small pictures it looks at to do the job.
 - If Claude Code has saved memory notes about you on your PC, DeskMurmur gives the newest ones to Claude so it knows you. They are read at start and never copied or put in this repo.
+- A few times a day the app asks GitHub for the newest version number. Nothing about you is sent, though GitHub sees your internet address, as with any website.
 - DeskMurmur has no server, no account and no tracking. Claude Code handles the sign-in, and DeskMurmur never sees your password.
 - Claude Code keeps its usual chat history on your PC.
 

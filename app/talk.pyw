@@ -4,7 +4,7 @@ mic -> sentences -> FFmpeg's Whisper filter (all on this PC) -> Claude Code -> l
 While the box is open, everything it hears goes to Claude. While it is closed, only what follows the wake phrase does. Run "python talk.pyw --selftest" to check the parts.
 install.ps1 turns this into the DeskMurmur app.
 """
-import array, collections, ctypes, json, os, queue, random, re, shutil, subprocess, sys, tempfile, threading, time, tkinter as tk, wave, winsound
+import array, collections, ctypes, json, os, queue, random, re, shutil, subprocess, sys, tempfile, threading, time, tkinter as tk, urllib.request, wave, winsound
 from ctypes import wintypes
 from pathlib import Path
 
@@ -25,6 +25,8 @@ if not Path(FFMPEG).is_file():
 # Not an npm claude.cmd: that would cut the prompt at its first line break.
 CLAUDE = shutil.which("claude.exe") or str(Path.home() / ".local/bin/claude.exe")
 DOWNLOADS = "https://github.com/choclateoreo/deskmurmur#what-you-need"
+PAGE = "https://github.com/choclateoreo/deskmurmur#update"
+LATEST = "https://raw.githubusercontent.com/choclateoreo/deskmurmur/main/.claude-plugin/plugin.json"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 CHUNK = 3200                # bytes in 0.1 s of 16 kHz mono 16-bit sound
 PAUSE = 10                  # chunks of silence that end a sentence
@@ -69,6 +71,13 @@ def missing():
     if not Path(CLAUDE).is_file():
         names.append("Claude Code")
     return names
+
+
+def newer(latest, mine):
+    """The version in the first plugin.json if it is above the one in the second, else None."""
+    latest, mine = (json.loads(x)["version"] for x in (latest, mine))
+    number = lambda version: [int(x) for x in version.split(".")]
+    return latest if number(latest) > number(mine) else None
 
 
 def mics():
@@ -385,6 +394,7 @@ class Box:
             user32.ShowWindow(self.window, 5)
         threading.Thread(target=self.hotkey, daemon=True).start()
         threading.Thread(target=self.understand, daemon=True).start()
+        threading.Thread(target=self.check_update, daemon=True).start()
         try:
             self.claude.start()  # warm up now, so the first request is quick
         except OSError as error:
@@ -440,6 +450,23 @@ class Box:
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             if message.message == 0x0312:
                 self.events.put(("hotkey", "", 0))
+
+    def check_update(self):
+        """Ask GitHub a few times a day whether there is a newer version. Sends nothing about you."""
+        try:
+            mine = (HERE / "plugin.json").read_text("utf-8-sig")  # put here by the installer
+        except OSError:
+            return
+        while True:
+            wait = 6 * 3600
+            try:
+                with urllib.request.urlopen(LATEST, timeout=20) as page:
+                    version = newer(page.read(100_000), mine)
+                if version:
+                    return self.events.put(("update", version, 0))
+            except (OSError, ValueError, KeyError):
+                wait = 600  # no internet yet, as when Windows has just started
+            time.sleep(wait)
 
     def sentence(self, sound, command):
         if command is not None:
@@ -502,6 +529,9 @@ class Box:
             self.toggle()
         elif kind == "note":
             self.say(text)
+        elif kind == "update":
+            tk.Button(self.root, text=f"Version {text} is out. Click here to get it.", command=lambda: os.startfile(PAGE), bd=0,
+                      bg=FIELD, fg=TEXT, activebackground=ACCENT, activeforeground=TEXT, font=("Segoe UI", 11), pady=6).pack(fill="x")
         elif kind == "wake" and self.state == "listening":
             self.send(text, 3)  # the whole request was over before the name was recognized
         elif kind in ("called", "wake") and self.wake.get() and self.state in ("idle", "working"):
@@ -663,6 +693,8 @@ def check_listening():
 
 def selftest():
     check_listening()
+    for latest, mine, answer in ("1.10.0", "1.9.2", "1.10.0"), ("1.4.0", "1.4.0", None), ("1.3.0", "1.4.0", None):
+        assert newer(json.dumps({"version": latest}), json.dumps({"version": mine})) == answer
     with tempfile.TemporaryDirectory() as folder:
         assert memory(Path(folder)) == ""
         notes = Path(folder) / "projects/x/memory"
