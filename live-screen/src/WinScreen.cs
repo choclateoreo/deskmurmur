@@ -1,7 +1,7 @@
 // Claude Live Screen for Windows - the real screen: Windows UI Automation for the
 // text model, GDI for tiny change-detection thumbnails and small JPEG glances,
 // Windows OCR for drawn text, and SendInput / UIA patterns for screen_act.
-// Everything stays on this PC. Password fields are never read or written.
+// Everything stays on this PC. Password fields are never read, and only written with --allow-passwords.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -433,13 +433,13 @@ namespace ClaudeLiveScreen
                 {
                     string text = Json.GetString(a, "text") ?? "";
                     if (ae == null) return "set_text needs an element id.";
-                    if (e.Password) return "That is a password field. live-screen never types or reads passwords; the user enters it.";
+                    if (e.Password && !AllowPasswords) return "That is a password field. live-screen never types or reads passwords; the user enters it.";
                     object vp;
                     if (ae.TryGetCurrentPattern(ValuePattern.Pattern, out vp) && !((ValuePattern)vp).Current.IsReadOnly)
                     { ((ValuePattern)vp).SetValue(text); return "set text of " + what; }
                     ae.SetFocus();
                     Thread.Sleep(60);
-                    if (FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
+                    if (!AllowPasswords && FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
                     Input.Keys("Ctrl+A");
                     Input.Type(text);
                     return "typed into " + what + " (replacing its text)";
@@ -447,10 +447,10 @@ namespace ClaudeLiveScreen
                 case "type":
                 {
                     string text = Json.GetString(a, "text") ?? "";
-                    if (e != null && e.Password) return "That is a password field. live-screen never types or reads passwords; the user enters it.";
+                    if (e != null && e.Password && !AllowPasswords) return "That is a password field. live-screen never types or reads passwords; the user enters it.";
                     if (ae != null) { try { ae.SetFocus(); } catch { Input.Click(x, y, false, false); } Thread.Sleep(60); }
                     else if (hasPoint) { Input.Click(x, y, false, false); Thread.Sleep(60); }
-                    if (FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
+                    if (!AllowPasswords && FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
                     Input.Type(text);
                     return "typed " + text.Length + " characters into " + what;
                 }
@@ -485,6 +485,8 @@ namespace ClaudeLiveScreen
             run(p);
             return verb + " " + what;
         }
+
+        public static bool AllowPasswords;   // set when the owner turned that rule off
 
         static bool FocusedIsPassword()
         {

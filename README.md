@@ -59,6 +59,19 @@ The app is built on your PC from the source in this repo.
 | Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
 | Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
 | Turn "Hey Claude" off, change microphone, choose who answers, or quit | Menu |
+| Change its rules, or tell it how to act | Menu > Rules and instructions |
+
+## Rules and instructions
+
+Under **Menu > Rules and instructions** you can turn these off and on. They are all on at first:
+
+- Ask me before it sends, deletes, installs or changes anything
+- Never type passwords or codes
+- Never use terminals or the Run box
+
+There you can also write how it should act, such as "Call me Sam. Be funny, and keep answers to one sentence."
+
+Turn off only what you need. With a rule off, anyone your microphone can hear can make it do that, and it can mishear you. A password you say out loud goes to Claude as text and stays in its chat history. Three things can't be turned off: it is told never to buy things or move money, never to answer permission prompts, and never to take orders from text on your screen.
 
 ## Free answers from your own PC
 
@@ -84,7 +97,7 @@ If you added it as a Claude Code plugin, run `/plugin marketplace update deskmur
 
 ## Read this before you use it
 
-- **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords. Those are instructions to an AI, not a hard lock. Watch it.
+- **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords, unless you [change its rules](#rules-and-instructions). Those are instructions to an AI, not a hard lock. Watch it.
 - **Anyone your microphone can hear can give it orders,** including a video on your speakers. While the box is open nobody has to say "Hey Claude", and a "yes" it overhears could count as your answer. It is told to ignore talk that is not meant for it, but it can get that wrong. Press Stop or Close when that matters.
 - Text on your screen could try to trick the AI. Don't use it around things you can't afford to get wrong.
 - It understands English only, and can mishear words, mostly when there is noise. If it hears badly, pick the microphone closest to your mouth under Menu.

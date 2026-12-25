@@ -33,7 +33,9 @@ namespace ClaudeLiveScreen
             {
                 switch (mode)
                 {
-                    case "mcp": return RunMcp();
+                    case "mcp":
+                        WinScreen.AllowPasswords = Array.IndexOf(args, "--allow-passwords") > 0;
+                        return RunMcp();
                     case "watch": return RunWatch(args);
                     case "now": return RunNow();
                     case "selftest": return RunSelfTest();
