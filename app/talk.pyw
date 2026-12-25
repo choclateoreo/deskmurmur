@@ -84,11 +84,27 @@ def newer(latest, mine):
     return latest if number(latest) > number(mine) else None
 
 
+def ollama(path, body=None):
+    """Ask the Ollama on this PC, never through a proxy."""
+    page = urllib.request.Request(OLLAMA + path, json.dumps(body).encode() if body else None, {"Content-Type": "application/json"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(page, timeout=20 if body else 3) as reply:
+        return json.load(reply)
+
+
+def roomy(name):
+    """The same model with enough memory for this: Ollama gives it 4,096 tokens on most PCs. It takes no extra space."""
+    mine = "deskmurmur:" + re.sub(r"[^\w.-]", "-", name)
+    try:
+        ollama("/api/create", {"model": mine, "from": name, "parameters": {"num_ctx": 32768}, "stream": False})
+        return mine
+    except (OSError, ValueError):
+        return name
+
+
 def local_models():
     """The free models on this PC that can use tools, the best one to suggest first. Empty if Ollama isn't running."""
     try:
-        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as page:
-            found = json.load(page)["models"]
+        found = [x for x in ollama("/api/tags")["models"] if not x["name"].startswith("deskmurmur:")]
         # not the ones that Ollama runs on the internet: the screen would leave this PC
         found = [x for x in found if "tools" in x.get("capabilities", ["tools"]) and not x.get("remote_host") and "cloud" not in x["name"]]
         # under 3 GB they are poor at using tools, and above that the smallest is the fastest
@@ -100,7 +116,7 @@ def local_models():
 def yes_or_no(text):
     """True for yes, False for no, None for anything else, such as a new request that starts with one of these words."""
     words = re.findall(r"[a-z']+", text.lower())
-    extra = {"please", "thanks", "thank", "you", "switch", "to", "the", "it", "that", "one", "free", "local", "model", "now"}
+    extra = {"please", "thanks", "thank", "you", "switch", "to", "the", "it", "that", "set", "up", "one", "free", "local", "model", "now"}
     yes, no = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do"}, {"no", "nope", "nah", "not", "never", "mind", "don't"}
     if not words or not set(words) <= yes | no | extra or words[-1] in ("to", "the"):
         return None
@@ -333,14 +349,15 @@ class Claude:
         self.proc.stdin.flush()
 
     def start(self):
+        model = roomy(self.local) if self.local else MODEL
         command = [CLAUDE, "-p", "--input-format", "stream-json", "--output-format",
-                   "stream-json", "--verbose", "--model", self.local or MODEL, "--system-prompt", PROMPT + memory(), "--tools", "",
+                   "stream-json", "--verbose", "--model", model, "--system-prompt", PROMPT + memory(), "--tools", "",
                    "--strict-mcp-config", "--mcp-config", TOOLS, "--allowedTools", "mcp__live-screen",
                    "--setting-sources", ""]
         if self.session:
             command += ["--resume", self.session]
         env = {**os.environ, "ANTHROPIC_BASE_URL": OLLAMA, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
-               "ANTHROPIC_DEFAULT_HAIKU_MODEL": self.local, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+               "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                # settings of this PC that would send it to a cloud or a proxy after all
                "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "NO_PROXY": "127.0.0.1"} if self.local else None
         self.proc = subprocess.Popen(command, cwd=HERE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -385,6 +402,7 @@ class Box:
         self.state, self.context, self.job, self.visible, self.woken, self.paused = "idle", 0, 0, True, False, False
         self.request, self.parts = "", 0  # what Claude is working on, and how many sentences may still be added to it
         self.offer = None  # the request that hit the usage limit, the model that could do it instead, and the job of the answer
+        self.guide = None  # the window that helps to get a free model
         self.asked = ""  # the question from Claude that the next request answers
         self.settings = {"mic": "", "wake": True, "local": "", **settings}
         self.claude = Claude(lambda *message: self.events.put(message))
@@ -452,7 +470,8 @@ class Box:
         threading.Thread(target=self.check_update, daemon=True).start()
         self.find_models()
         try:
-            self.claude.start()  # warm up now, so the first request is quick
+            if not self.claude.local:  # Ollama may still be starting with Windows
+                self.claude.start()  # warm up now, so the first request is quick
         except OSError as error:
             self.say(f"Claude Code didn't start: {error}")
         self.resume()
@@ -487,6 +506,28 @@ class Box:
         self.brains.add_radiobutton(label="Claude (uses your plan)", variable=self.local, value="", command=self.change)
         for name in models if chosen in models or not chosen else [*models, chosen]:
             self.brains.add_radiobutton(label=f"{name} (free, on this PC)", variable=self.local, value=name, command=self.change)
+        if not models:
+            self.brains.add_command(label="Set up a free AI on this PC...", command=self.set_up)
+
+    def suggest(self, text, request, model):
+        """Offer to do the request with a free model, or to get one first if there is none."""
+        self.rest(text)
+        self.offer = request, model, self.job
+        self.switch.config(text=f"Switch to {model}" if model else "Set up a free AI")
+        self.switch.pack(fill="x")
+
+    def set_up(self, request=""):
+        """Open the window that guides you through it, and offer the model once it is there."""
+        def wait(guide):
+            while not (models := local_models()) and guide.poll() is None:
+                time.sleep(3)
+            if models:
+                self.events.put(("ready", request, models))
+        if not self.guide or self.guide.poll() is not None:
+            self.guide = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "free-model.ps1")],
+                                          creationflags=subprocess.CREATE_NEW_CONSOLE)
+            threading.Thread(target=wait, args=(self.guide,), daemon=True).start()
+        self.rest("Follow the steps in the window that opened. I'll tell you here when it's ready.")
 
     def change(self):
         """Use the chosen one from now on, in a new chat."""
@@ -666,14 +707,16 @@ class Box:
             self.show()
             self.paused = False
             self.ears.fresh = self.ears.fresh or not self.parts  # said before the question, so not the answer
-            if extra:
-                self.rest(f"{text}\nDo you want to switch to {extra[0]} on this PC? It's free.")
-                request = f'You asked: "{self.asked}" My answer: {self.request}' if self.asked else self.request  # it gets a new chat
-                self.offer = request, extra[0], self.job
-                self.switch.config(text=f"Switch to {extra[0]}")
-                self.switch.pack(fill="x")
-            else:
-                self.rest(f"{text}\nTo go on for free, start Ollama with a model on this PC. The DeskMurmur page on GitHub says how.")
+            request = f'You asked: "{self.asked}" My answer: {self.request}' if self.asked else self.request  # it gets a new chat
+            self.suggest(f"{text}\nDo you want to " + (f"switch to {extra[0]} on this PC? It's free." if extra else
+                         "set up an AI that runs on this PC? It's free."), request, extra[0] if extra else "")
+        elif kind == "ready" and self.state in ("working", "hearing"):
+            self.root.after(1000, self.handle, kind, text, extra)  # don't talk over what you are doing
+        elif kind == "ready":
+            chime("done")
+            self.fill(extra)
+            self.show()
+            self.suggest(f"{extra[0]} is ready on this PC. Do you want to switch to it? It's free.", text, extra[0])
         elif kind == "done" and self.state == "working" and not text.strip("-–—. \"'`"):
             self.say(*self.shown)  # it wasn't meant for Claude
             self.resume()
@@ -722,8 +765,12 @@ class Box:
             (request, model, _), self.offer = self.offer, None
             self.switch.pack_forget()
             if yes_or_no(text):
+                if not model:
+                    return self.set_up(request)
                 self.local.set(model)
                 self.change()
+                if not request:
+                    return
                 text = request
             elif yes_or_no(text) is False:
                 self.entry.delete(0, "end")
@@ -837,8 +884,16 @@ def check_listening():
     box.handle("limit", "You've hit your limit", ["small"])
     assert box.offer[0] == 'You asked: "Send it?" My answer: Yes.'
     box.send("Yes.")
-    box.handle("limit", "You've hit your limit", [])
-    assert not box.offer
+    set_up, box.set_up = [], lambda request: set_up.append(request) or box.rest("Follow the steps")
+    box.request, box.asked = "Play music.", ""
+    box.handle("limit", "You've hit your limit", [])  # nothing to switch to yet
+    assert "set up" in box.label["text"]
+    box.send("Yes.")
+    assert set_up == ["Play music."] and not box.offer
+    box.handle("ready", "Play music.", ["small"])
+    box.claude.local = ""
+    box.send("Yes.")
+    assert box.claude.local == "small" and sent[-1] == "Play music." and box.state == "working"
     chime = real[2]
     box.root.destroy()
 

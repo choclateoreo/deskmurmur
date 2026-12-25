@@ -64,15 +64,13 @@ The app is built on your PC from the source in this repo.
 
 When you hit your Claude usage limit, the box says so and offers to switch to a free model on your PC. Say "yes" or press the button, and it goes on with what you asked. Switch back under **Menu > Who answers** when your limit resets. You can also pick the free model there at any time.
 
-You need [Ollama](https://ollama.com/download) and a model that can use tools. In PowerShell:
+**You don't need to have one yet.** The box then offers to set it up, and you can start that yourself with **Menu > Who answers > Set up a free AI**. A window opens, says what it will get and how much space that takes, and waits for your **y**. Then it installs [Ollama](https://ollama.com), the free program that runs the model, downloads the model `qwen3.5:4b`, and the box tells you when it's ready.
 
-```
-ollama pull qwen3.5:4b
-```
+If you already use Ollama, the box lists every model on your PC that can use tools.
 
-Then set the **context length** in Ollama's settings to 32k or more, and close and reopen the box.
-
-- It wants a graphics card with about 6 GB of memory. The first answer can take a minute or two while the model loads.
+- It needs about 9 GB of free space, and works best with a graphics card with 6 GB of memory or more. Without one it can be very slow. The first answer can take a minute or two while the model loads.
+- DeskMurmur adds a model named `deskmurmur` to Ollama. It's the same model with room for longer chats, and takes no extra space.
+- **Uninstall.cmd** leaves Ollama and its models. Remove those under Windows Settings > Apps.
 - **Small models make more mistakes than Claude,** and are worse at following the safety rules below. Watch it closely.
 
 ## Update
