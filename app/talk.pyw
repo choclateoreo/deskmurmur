@@ -12,6 +12,8 @@ os.environ.pop("PYTHONHOME", None)  # set by DeskMurmur.exe for itself, not for 
 HERE = Path(__file__).resolve().parent
 MODEL = "haiku"             # "sonnet" is smarter, slower and uses more of your plan
 MAX_CONTEXT = 60_000        # start a fresh chat past this many tokens, so long sessions stay cheap
+LOCAL_CONTEXT = 20_000      # the same for a free model on this PC, which remembers less
+OLLAMA = "http://127.0.0.1:11434"  # runs those models, see https://ollama.com
 SETTINGS = HERE / "settings.json"
 # Kept beside this file: the copy in AppData is only visible to programs started by the Claude app.
 TOOLS = json.dumps({"mcpServers": {"live-screen": {"command": str(HERE / "live-screen/ClaudeLiveScreen.exe"), "args": ["mcp"]}}})
@@ -19,7 +21,9 @@ try:
     settings = json.loads(SETTINGS.read_text("utf-8-sig"))
 except (OSError, ValueError):
     settings = {}  # first run
-FFMPEG = settings.get("ffmpeg", "")
+if not isinstance(settings, dict):
+    settings = {}
+FFMPEG = settings.get("ffmpeg") or ""
 if not Path(FFMPEG).is_file():
     FFMPEG = str(HERE / "ffmpeg.exe") if (HERE / "ffmpeg.exe").is_file() else "ffmpeg"
 # Not an npm claude.cmd: that would cut the prompt at its first line break.
@@ -32,7 +36,7 @@ CHUNK = 3200                # bytes in 0.1 s of 16 kHz mono 16-bit sound
 PAUSE = 10                  # chunks of silence that end a sentence
 MORE = 2500                 # ms after that in which going on talking still adds to the same request
 # How the speech model tends to spell the two names, only at the start of a sentence.
-WAKE = re.compile(r"(?:^|[.?!]\s+)\W*(?:hey|hay|hi|ok|okay)\W+(?:claude?|cloud|clod|clawed|jarvis|jervis)\b[\s,.!?-]*(.*)", re.I | re.S)
+WAKE = re.compile(r"(?:^|[.?!]\s+)\W*(?:(?:hey|hay|hi)\W+|(?:ok|okay)[^\w.?!]+)(?:claude?|cloud|clod|clawed|jarvis|jervis)\b(?!['’]\w)[\s,.!?-]*(.*)", re.I | re.S)
 PROMPT = """You operate this Windows PC for its owner, who talks to you by voice. Use the live-screen tools.
 - Start with screen_now. Prefer screen_act with an element id, and `invoke` over `click` because it leaves the mouse alone. Use screen_read or screen_glance only when the text view is not enough.
 - To open an app: key "Win", type its name, key "Enter", then check it opened.
@@ -80,11 +84,35 @@ def newer(latest, mine):
     return latest if number(latest) > number(mine) else None
 
 
+def local_models():
+    """The free models on this PC that can use tools, the best one to suggest first. Empty if Ollama isn't running."""
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as page:
+            found = json.load(page)["models"]
+        # not the ones that Ollama runs on the internet: the screen would leave this PC
+        found = [x for x in found if "tools" in x.get("capabilities", ["tools"]) and not x.get("remote_host") and "cloud" not in x["name"]]
+        # under 3 GB they are poor at using tools, and above that the smallest is the fastest
+        return [x["name"] for x in sorted(found, key=lambda x: (x["size"] < 3e9, round(x["size"] / 1e9, 1), len(x["name"])))]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def yes_or_no(text):
+    """True for yes, False for no, None for anything else, such as a new request that starts with one of these words."""
+    words = re.findall(r"[a-z']+", text.lower())
+    extra = {"please", "thanks", "thank", "you", "switch", "to", "the", "it", "that", "one", "free", "local", "model", "now"}
+    yes, no = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do"}, {"no", "nope", "nah", "not", "never", "mind", "don't"}
+    if not words or not set(words) <= yes | no | extra or words[-1] in ("to", "the"):
+        return None
+    return False if no & set(words) else True if (yes | {"please", "switch"}) & set(words[:1]) else None
+
+
 def mics():
     listing = subprocess.run([FFMPEG, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                              errors="replace", creationflags=NO_WINDOW).stderr
-    return re.findall(r'"(.+)" \(audio\)', listing)
+    found = re.findall(r'"(.+)" \(audio\)(?:\n.*Alternative name "(.+)")?', listing)
+    return [other if ":" in name and other else name for name, other in found]  # FFmpeg splits names at ":"
 
 
 class Cutter:
@@ -149,10 +177,17 @@ class Ears:
         lost = False
         while self.on.wait():
             mic = self.mic
-            self.proc = proc = subprocess.Popen(
-                [FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "dshow", "-audio_buffer_size", "50", "-i",
-                 f"audio={mic}", "-ar", "16000", "-ac", "1", "-f", "s16le", "-flush_packets", "1", "-"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            try:
+                self.proc = proc = subprocess.Popen(
+                    [FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "dshow", "-audio_buffer_size", "50", "-i",
+                     f"audio={mic}", "-ar", "16000", "-ac", "1", "-f", "s16le", "-flush_packets", "1", "-"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            except OSError as error:  # keep trying, or it would look like it listens and hear nothing
+                if not lost:
+                    lost = True
+                    self.on_change(f"FFmpeg didn't start: {error}")
+                time.sleep(3)
+                continue
             self.cutter.reset()
             while self.on.is_set() and mic == self.mic and len(chunk := proc.stdout.read(CHUNK)) == CHUNK:
                 if lost:
@@ -193,7 +228,7 @@ class Ears:
 
 def clean(text):
     """Drop Whisper's notes about noises, such as [BLANK_AUDIO] or (music)."""
-    return " ".join(re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text).split())
+    return " ".join(re.sub(r"\[[^\]]*\]|\([^)\d]*\)", " ", text).split())
 
 
 class Whisper:
@@ -249,14 +284,16 @@ def read_event(event):
         if not any(tool.startswith("mcp__live-screen__") for tool in event["tools"]):
             return "no tools", "I can't see your screen right now. Check that the live-screen folder is still next to talk.pyw.", 0
     if event.get("type") == "assistant":
-        usage = event["message"].get("usage", {})
+        usage = event["message"].get("usage") or {}
         return "step", "", sum(usage.get(k) or 0 for k in (
             "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     if event.get("type") == "result":
         text = event.get("result") or "; ".join(event.get("errors") or []) or "Claude stopped without an answer."
         if event.get("is_error") and "/login" in text:
             text = "You're signed out of Claude. Open a terminal, run: claude auth login, then try again."
-        return "done", re.sub(r"<(invoke|function_calls)\b.*?</\1>", "", text, flags=re.S).strip(), 0
+        if event.get("is_error") and re.search(r"hit your [\w' ]*limit|usage limit|out of (extra )?usage", text, re.I):
+            return "limit", text, 0
+        return "done", re.sub(r"<(invoke|function_calls)\b.*?</\1>", "", text, flags=re.S).strip() or "Claude stopped without an answer.", 0
     return None
 
 
@@ -266,7 +303,7 @@ def memory(home=Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".clau
     try:
         files = [x for x in home.glob("projects/*/memory/*.md") if x.name != "MEMORY.md"]
         for file in sorted(files, key=lambda x: x.stat().st_mtime, reverse=True):
-            parts = file.read_text("utf-8-sig", "replace").split("---", 2)
+            parts = file.read_text("utf-8-sig", "replace").replace("\0", "").split("---", 2)
             if len(parts) < 3:
                 continue  # not in the usual form
             _, head, body = parts
@@ -286,6 +323,7 @@ class Claude:
 
     def __init__(self, on_event):
         self.on_event, self.proc, self.session = on_event, None, None
+        self.local = ""  # the model on this PC to use instead of the Claude plan
 
     def ask(self, text):
         if not self.proc or self.proc.poll() is not None:
@@ -296,12 +334,16 @@ class Claude:
 
     def start(self):
         command = [CLAUDE, "-p", "--input-format", "stream-json", "--output-format",
-                   "stream-json", "--verbose", "--model", MODEL, "--system-prompt", PROMPT + memory(), "--tools", "",
+                   "stream-json", "--verbose", "--model", self.local or MODEL, "--system-prompt", PROMPT + memory(), "--tools", "",
                    "--strict-mcp-config", "--mcp-config", TOOLS, "--allowedTools", "mcp__live-screen",
                    "--setting-sources", ""]
         if self.session:
             command += ["--resume", self.session]
-        self.proc = subprocess.Popen(command, cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env = {**os.environ, "ANTHROPIC_BASE_URL": OLLAMA, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
+               "ANTHROPIC_DEFAULT_HAIKU_MODEL": self.local, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+               # settings of this PC that would send it to a cloud or a proxy after all
+               "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "NO_PROXY": "127.0.0.1"} if self.local else None
+        self.proc = subprocess.Popen(command, cwd=HERE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                      creationflags=NO_WINDOW)
         threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
@@ -317,11 +359,15 @@ class Claude:
             if proc is not self.proc:
                 return
             self.session = event.get("session_id") or self.session
+            if event.get("is_error") and "No conversation found" in other + str(event.get("errors")):
+                self.session = None  # that chat is gone, so the next request starts a new one
             message = read_event(event)
             if message:
-                self.on_event(*message)
+                if message[0] == "limit":
+                    message = "limit", message[1], local_models()
+                self.on_event(*message, proc)
         if proc is self.proc:
-            self.on_event("done", "Claude Code closed. " + other, 0)
+            self.on_event("done", "Claude Code closed. " + other, 0, proc)
 
     def stop(self, forget=False):
         proc, self.proc = self.proc, None
@@ -338,7 +384,9 @@ class Box:
         self.open_asked, self.quit_asked = (kernel32.CreateEventW(None, False, False, name) for name in ("DeskMurmur", "DeskMurmurQuit"))
         self.state, self.context, self.job, self.visible, self.woken, self.paused = "idle", 0, 0, True, False, False
         self.request, self.parts = "", 0  # what Claude is working on, and how many sentences may still be added to it
-        self.settings = {"mic": "", "wake": True, **settings}
+        self.offer = None  # the request that hit the usage limit, the model that could do it instead, and the job of the answer
+        self.asked = ""  # the question from Claude that the next request answers
+        self.settings = {"mic": "", "wake": True, "local": "", **settings}
         self.claude = Claude(lambda *message: self.events.put(message))
         self.ears = Ears(self.sentence, self.start, lambda text: self.events.put(("note", text, 0)))
         self.root = root = tk.Tk()
@@ -370,11 +418,18 @@ class Box:
         for name in names:
             menu.add_radiobutton(label=name, variable=self.mic, value=name, command=self.save)
         menu.add_separator()
+        self.local = tk.StringVar(value=self.settings["local"])
+        self.claude.local = self.local.get()
+        self.brains = tk.Menu(menu, tearoff=False)
+        self.fill([])
+        menu.add_cascade(label="Who answers", menu=self.brains)
         menu.add_command(label="Quit", command=self.close)
         more.pack(side="left")
         tk.Button(row, text="Close", command=self.hide, **flat).pack(side="left")
         self.label = tk.Label(root, bg=BACK, font=("Segoe UI", 11), justify="left", anchor="w", padx=14)
         self.label.pack(fill="x", pady=(0, 12))
+        self.switch = tk.Button(root, bd=0, bg=FIELD, fg=TEXT, activebackground=ACCENT, activeforeground=TEXT,
+                                font=("Segoe UI", 11), pady=6, command=lambda: self.send("Yes."))
         for part in (row, self.label):  # no title bar, so drag the box by its background
             part.bind("<Button-1>", lambda e: setattr(self, "grab", (e.x_root - root.winfo_x(), e.y_root - root.winfo_y())))
             part.bind("<B1-Motion>", lambda e: root.geometry(f"+{e.x_root - self.grab[0]}+{e.y_root - self.grab[1]}"))
@@ -395,6 +450,7 @@ class Box:
         threading.Thread(target=self.hotkey, daemon=True).start()
         threading.Thread(target=self.understand, daemon=True).start()
         threading.Thread(target=self.check_update, daemon=True).start()
+        self.find_models()
         try:
             self.claude.start()  # warm up now, so the first request is quick
         except OSError as error:
@@ -409,16 +465,39 @@ class Box:
         if not self.visible:
             self.visible, self.paused = True, False
             user32.ShowWindow(self.window, 4)  # without taking the keyboard from the app in use
+            self.find_models()  # one may have been added since
 
     def hide(self):
         self.visible = self.woken = False
         user32.ShowWindow(self.window, 0)
-        if self.state != "working":
-            self.job += 1  # drop a sentence that is still being turned into text
+        self.job += 1  # drop a sentence that is still being turned into text
+        if self.state == "working":
+            self.parts = 0  # the box is closed, so only the wake phrase counts from now on
+            self.set_state("working")
+        else:
             self.resume()
 
+    def find_models(self):
+        threading.Thread(target=lambda: self.events.put(("models", "", local_models())), daemon=True).start()
+
+    def fill(self, models):
+        """List who can answer: Claude, or a free model on this PC."""
+        self.brains.delete(0, "end")
+        chosen = self.local.get()
+        self.brains.add_radiobutton(label="Claude (uses your plan)", variable=self.local, value="", command=self.change)
+        for name in models if chosen in models or not chosen else [*models, chosen]:
+            self.brains.add_radiobutton(label=f"{name} (free, on this PC)", variable=self.local, value=name, command=self.change)
+
+    def change(self):
+        """Use the chosen one from now on, in a new chat."""
+        self.claude.stop(forget=True)
+        self.claude.local, self.context = self.local.get(), 0
+        self.save()
+        self.rest(f"Now using {self.local.get()} on this PC. It's free, but slower and makes more mistakes than Claude."
+                  if self.local.get() else "Now using Claude.", DIM)
+
     def save(self):
-        self.settings.update(mic=self.mic.get(), wake=self.wake.get())
+        self.settings.update(mic=self.mic.get(), wake=self.wake.get(), local=self.local.get())
         SETTINGS.write_text(json.dumps(self.settings), "utf-8")
         self.resume() if self.state == "idle" else self.set_state(self.state)
 
@@ -438,7 +517,8 @@ class Box:
 
     def rest(self, text, color=TEXT):
         """Show a reply and listen for the next request. A box that "Hey Claude" brought up goes away by itself later."""
-        self.shown, self.leave = (text, color), time.monotonic() + 60
+        self.shown, self.leave, self.offer = (text, color), time.monotonic() + 60, None
+        self.switch.pack_forget()
         self.say(text, color)
         self.resume()
 
@@ -482,14 +562,23 @@ class Box:
             self.heard.put((sound, None, "called"))
 
     def understand(self):
-        quick, guess, slow = Whisper(), "", 0
-        good = Whisper("base.bin") if (HERE / "base.bin").is_file() else quick  # hears requests better, takes longer
+        guess, slow = None, 0
+        while True:
+            try:
+                quick = Whisper()
+                good = Whisper("base.bin") if (HERE / "base.bin").is_file() else quick  # hears requests better, takes longer
+                break
+            except OSError as error:
+                self.events.put(("note", f"FFmpeg didn't start: {error}", 0))
+                time.sleep(3)
         while True:
             sound, command, kind = self.heard.get()
             if kind == "guess" and not self.heard.empty() and self.heard.queue[0][0] != SAME:
                 continue  # already out of date, so a slow PC doesn't fall behind
             try:
                 started = time.monotonic()
+                if sound == SAME and guess is None:
+                    raise RuntimeError("the speech program stopped")
                 text = guess if sound == SAME else (quick if command is None else good).hear(sound)
                 if command is not None and sound != SAME:
                     slow = slow + 1 if time.monotonic() - started > 3 else 0
@@ -497,7 +586,9 @@ class Box:
                         good.ready.kill()
                         good = quick
             except Exception as error:
-                if command is not None:
+                if kind == "guess":
+                    guess = None  # reported when the sentence ends; never send an earlier sentence again
+                elif command is not None:
                     self.events.put(("failed", f"I couldn't turn that into text: {error}", command))
                 continue
             if kind == "guess":
@@ -512,13 +603,16 @@ class Box:
             self.woken = False
             self.show()
             if self.state == "idle":
+                self.ears.fresh = True  # skip what was being said while it was closed
                 self.resume()
             user32.SetForegroundWindow(self.window)
             self.entry.focus_force()
         if kernel32.WaitForSingleObject(self.quit_asked, 0) == 0:
             return self.close()
         while not self.events.empty():
-            self.handle(*self.events.get())
+            kind, text, extra, *proc = self.events.get()
+            if not proc or proc[0] is self.claude.proc:  # not from a Claude that was stopped in the meantime
+                self.handle(kind, text, extra)
         if self.woken and self.state in ("idle", "listening") and time.monotonic() > self.leave and not self.ears.cutter.words:
             self.hide()
         self.root.after(50, self.poll)
@@ -532,7 +626,7 @@ class Box:
         elif kind == "update":
             tk.Button(self.root, text=f"Version {text} is out. Click here to get it.", command=lambda: os.startfile(PAGE), bd=0,
                       bg=FIELD, fg=TEXT, activebackground=ACCENT, activeforeground=TEXT, font=("Segoe UI", 11), pady=6).pack(fill="x")
-        elif kind == "wake" and self.state == "listening":
+        elif kind == "wake" and self.state in ("listening", "hearing"):
             self.send(text, 3)  # the whole request was over before the name was recognized
         elif kind in ("called", "wake") and self.wake.get() and self.state in ("idle", "working"):
             if self.state == "working":
@@ -543,16 +637,17 @@ class Box:
                 self.send(text, 3)
         elif kind == "captured" and mine and self.state == "listening":
             self.set_state("hearing")
-        elif kind == "heard" and self.state != "idle" and (mine or extra == self.job - 1 and self.state == "listening"):
-            request = after_wake(text)  # the job before: said while Claude was finishing or a noise was being checked
+        elif kind == "heard" and self.state != "idle" and (mine or extra == self.job - 1 and self.state in ("listening", "hearing")):
+            request = after_wake(text) if WAKE.match(text) else None  # the job before: said while Claude was finishing or a noise was being checked
             words = text if request is None else request
             if self.state == "working":
-                if words and self.parts:  # you went on after a pause, so start again with all of it
+                if words:  # you went on after a pause, so start again with all of it; it was said in time, even if the text took longer
                     self.claude.stop()
                     self.set_state("hearing")
-                    self.send(words if request else f"{self.request} {words}", self.parts - 1)
+                    self.send(words if request else f"{self.request} {words}", max(self.parts - 1, 0))
             elif words:
-                self.send(words, 3)
+                rest = self.offer and request is None and extra < self.offer[2]  # the end of the request that hit the limit
+                self.send(f"{self.offer[0]} {words}" if rest else words, 3)
             elif self.state == "hearing":
                 self.resume()  # a noise or only the name
         elif kind == "failed" and mine and self.state == "hearing":
@@ -562,15 +657,34 @@ class Box:
         elif kind == "no tools" and self.state == "working":
             self.claude.stop(forget=True)  # don't let Claude guess without seeing the screen
             self.rest(text)
-        elif kind == "done" and self.state == "working" and not text.strip("-. "):
+        elif kind == "models":
+            self.fill(extra)
+        elif kind == "limit" and self.state == "working":
+            chime("done")
+            self.fill(extra)
+            self.woken = self.woken or not self.visible
+            self.show()
+            self.paused = False
+            self.ears.fresh = self.ears.fresh or not self.parts  # said before the question, so not the answer
+            if extra:
+                self.rest(f"{text}\nDo you want to switch to {extra[0]} on this PC? It's free.")
+                request = f'You asked: "{self.asked}" My answer: {self.request}' if self.asked else self.request  # it gets a new chat
+                self.offer = request, extra[0], self.job
+                self.switch.config(text=f"Switch to {extra[0]}")
+                self.switch.pack(fill="x")
+            else:
+                self.rest(f"{text}\nTo go on for free, start Ollama with a model on this PC. The DeskMurmur page on GitHub says how.")
+        elif kind == "done" and self.state == "working" and not text.strip("-–—. \"'`"):
             self.say(*self.shown)  # it wasn't meant for Claude
             self.resume()
         elif kind == "done" and self.state == "working":
             chime("done")
-            if text.endswith("?"):  # a question always opens the box and the microphone for the answer
+            self.asked = text if "?" in text else ""
+            if "?" in text:  # a question always opens the box and the microphone for the answer
                 self.woken = self.woken or not self.visible
                 self.show()
                 self.paused = False
+                self.ears.fresh = self.ears.fresh or not self.parts  # said before the question, so not the answer
             self.rest(text)
 
     def toggle(self):
@@ -604,20 +718,30 @@ class Box:
         text = text.strip()
         if not text or self.state == "working":
             return
+        if self.offer:
+            (request, model, _), self.offer = self.offer, None
+            self.switch.pack_forget()
+            if yes_or_no(text):
+                self.local.set(model)
+                self.change()
+                text = request
+            elif yes_or_no(text) is False:
+                self.entry.delete(0, "end")
+                return self.rest("OK. You can switch later under Menu, Who answers.", DIM)
         self.request, self.parts = text, parts
         if parts:
             self.root.after(MORE, self.no_more, text)
         else:
             self.job += 1  # drop a sentence that is still being turned into text
         self.entry.delete(0, "end")
-        if self.context > MAX_CONTEXT:
+        if self.context > (LOCAL_CONTEXT if self.claude.local else MAX_CONTEXT) and "?" not in self.shown[0]:  # an answer needs the chat that asked
             self.claude.stop(forget=True)
             self.context = 0
         if user32.GetForegroundWindow() == self.window.value:
             user32.ShowWindow(self.window, 0)  # Windows then goes back to the app you were in, which Claude should see
             user32.ShowWindow(self.window, 4)
         self.set_state("working")
-        self.say(f"Working on: {text}", DIM)
+        self.say(f"{self.claude.local or 'Claude'} is working on: {text}", DIM)
         try:
             self.claude.ask(text)
         except OSError as error:
@@ -636,14 +760,14 @@ def check_listening():
     sent, nothing = [], lambda *_, **__: None
     global Claude, Ears, chime
     real = Claude, Ears, chime
-    Claude = lambda _: Fake(start=nothing, stop=nothing, ask=sent.append)
-    Ears = lambda *_: Fake(listen=nothing, cutter=Fake(words=[]))
+    Claude = lambda _: Fake(start=nothing, stop=nothing, ask=sent.append, local="")
+    Ears = lambda *_: Fake(listen=nothing, cutter=Fake(words=[]), fresh=False)
     chime = nothing
     try:
         box = Box(background=True)
     finally:
         Claude, Ears, _ = real
-    box.window = wintypes.HWND(0)
+    box.window, box.save = wintypes.HWND(0), nothing
     box.mic.set("test")
 
     def hear(text):
@@ -662,14 +786,17 @@ def check_listening():
     assert box.state == "working" and sent == ["one", "one more"]
     hear("Hey Claude, one")  # said something else instead
     box.no_more(box.request)
-    hear("while working")
-    del sent[:2]
-    assert box.state == "working" and sent == ["one"]
-    box.handle("done", "Which one?", 0)
+    hear("late")  # said in time, turned into text after it
+    box.handle("heard", "while working", box.job - 1)
+    assert box.state == "working" and sent[2:] == ["one", "one late"]
+    del sent[1:]
+    box.context = MAX_CONTEXT + 1
+    box.handle("done", 'Which one? "A" or "B".', 0)
     hear("Yes.")  # an answer without the name
     assert sent == ["one", "Yes."]
-    box.handle("done", "-", 0)
-    assert box.state == "listening" and box.label["text"] == "Which one?"  # not meant for Claude, so the reply stays
+    assert box.context  # still the chat that asked
+    box.handle("done", '"—"', 0)
+    assert box.state == "listening" and box.label["text"].startswith("Which one?")  # not meant for Claude, so the reply stays
     box.toggle()
     hear("stopped")
     assert box.state == "idle" and len(sent) == 2
@@ -678,6 +805,12 @@ def check_listening():
     box.hide()
     hear("closed again")
     assert box.state == "idle" and len(sent) == 2
+    box.toggle()
+    hear("spoken")
+    box.hide()
+    box.handle("heard", "said to someone else", box.job - 1)  # closed while it works, so this is not for Claude
+    assert box.state == "working" and not box.parts and sent.pop() == "spoken"
+    box.handle("done", "Done.", 0)
     for reply, state in ("Done.", "idle"), ("Send it?", "listening"):
         box.send("typed")
         box.hide()  # closed while it works
@@ -687,6 +820,25 @@ def check_listening():
     box.send("typed after Stop")
     box.handle("done", "Which one?", 0)
     assert box.state == "listening"
+    for said, local, last in ("Turn it up.", "", "Turn it up."), ("No.", "", "Turn it up."), ("No, go to YouTube.", "", "No, go to YouTube."), ("Yes, please.", "small", "Play music."):
+        box.toggle() if box.state == "idle" else None
+        box.send("Play music.") if box.state != "working" else None
+        box.request, box.asked = "Play music.", ""
+        box.handle("limit", "You've hit your limit", ["small", "big"])
+        assert box.offer and box.state == "listening" and "small" in box.label["text"]
+        hear(said)
+        assert (box.claude.local, sent[-1], box.offer) == (local, last, None), said
+        assert box.state == ("listening" if said == "No." else "working")
+    box.request = "Play"
+    box.handle("limit", "You've hit your limit", ["small"])
+    box.handle("heard", "some music.", box.job - 1)  # the request was still being said
+    assert sent[-1] == "Play some music."
+    box.request, box.asked = "Yes.", "Send it?"
+    box.handle("limit", "You've hit your limit", ["small"])
+    assert box.offer[0] == 'You asked: "Send it?" My answer: Yes.'
+    box.send("Yes.")
+    box.handle("limit", "You've hit your limit", [])
+    assert not box.offer
     chime = real[2]
     box.root.destroy()
 
@@ -703,14 +855,21 @@ def selftest():
         (notes / "tea.md").write_text("---\nname: tea\ndescription: Drinks\n---\n\nLikes tea.")
         assert memory(Path(folder)).endswith("## tea: Drinks\nLikes tea.\n")
     assert clean(" [BLANK_AUDIO] open (music)  Notepad ") == "open Notepad"
+    assert clean("Call (555) 123-4567.") == "Call (555) 123-4567."
     use = {"type": "assistant", "message": {"usage": {"input_tokens": 2, "cache_read_input_tokens": 5}, "content": []}}
     assert read_event(use) == ("step", "", 7)
     assert read_event({"type": "result", "result": '<invoke name="x">\ny</invoke>\nHi'}) == ("done", "Hi", 0)
     assert read_event({"type": "system", "subtype": "init", "tools": []})[0] == "no tools"
     assert read_event({"type": "system", "subtype": "init", "tools": ["mcp__live-screen__screen_now"]}) is None
     assert read_event({"type": "system"}) is None
+    for text, kind in ("You've hit your session limit · resets 3pm", "limit"), ("Claude usage limit reached", "limit"), ("Broken", "done"):
+        assert read_event({"type": "result", "is_error": True, "result": text})[0] == kind
+    for text, means in {"Yes.": True, "Okay, switch to it.": True, "Switch to the free one.": True, "No, thanks.": False, "Okay, never mind.": False,
+                        "Go to YouTube.": None, "Switch to Chrome.": None, "No, open Notepad.": None, "Okay, what time is it?": None, "": None}.items():
+        assert yes_or_no(text) is means, text
     for text, request in {"Hey Claude.": "", "Hey, cloud, open Notepad.": "open Notepad.", "Yeah. Hey Jarvis, stop": "stop",
-                          "I told Claude to do it.": None, "The cloud is gray.": None, "Hey, close the door.": None}.items():
+                          "I told Claude to do it.": None, "The cloud is gray.": None, "Hey, close the door.": None,
+                          "Okay. Cloud storage is full.": None, "Hey Claude's idea is good.": None}.items():
         assert after_wake(text) == request, text
     with tempfile.TemporaryDirectory() as folder:
         wav = Path(folder) / "say.wav"
@@ -749,7 +908,7 @@ def selftest():
     def turn(text):
         claude.ask(text)
         while True:
-            kind, said, _ = answers.get(timeout=60)
+            kind, said, *_ = answers.get(timeout=60)
             assert kind != "no tools", said
             if kind == "done":
                 print("answer:", said)

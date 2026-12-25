@@ -58,7 +58,22 @@ The app is built on your PC from the source in this repo.
 | Change your mind | Say "Hey Claude" again while it works |
 | Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
 | Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
-| Turn "Hey Claude" off, change microphone, or quit | Menu |
+| Turn "Hey Claude" off, change microphone, choose who answers, or quit | Menu |
+
+## Free answers from your own PC
+
+When you hit your Claude usage limit, the box says so and offers to switch to a free model on your PC. Say "yes" or press the button, and it goes on with what you asked. Switch back under **Menu > Who answers** when your limit resets. You can also pick the free model there at any time.
+
+You need [Ollama](https://ollama.com/download) and a model that can use tools. In PowerShell:
+
+```
+ollama pull qwen3.5:4b
+```
+
+Then set the **context length** in Ollama's settings to 32k or more, and close and reopen the box.
+
+- It wants a graphics card with about 6 GB of memory. The first answer can take a minute or two while the model loads.
+- **Small models make more mistakes than Claude,** and are worse at following the safety rules below. Watch it closely.
 
 ## Update
 
@@ -82,6 +97,7 @@ If you added it as a Claude Code plugin, run `/plugin marketplace update deskmur
 - Your voice is turned into text on your PC. Sound is never saved or uploaded.
 - **While the box is open and listening, everything it hears goes to Claude as text,** including other people in the room. While it is closed, only what you say after the wake phrase does.
 - Claude also gets the screen text and small pictures it looks at to do the job.
+- With a free model from Ollama, all of that stays on your PC. DeskMurmur doesn't offer Ollama's cloud models.
 - If Claude Code has saved memory notes about you on your PC, DeskMurmur gives the newest ones to Claude so it knows you. They are read at start and never copied or put in this repo.
 - A few times a day the app asks GitHub for the newest version number. Nothing about you is sent, though GitHub sees your internet address, as with any website.
 - DeskMurmur has no server, no account and no tracking. Claude Code handles the sign-in, and DeskMurmur never sees your password.

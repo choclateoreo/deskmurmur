@@ -104,7 +104,7 @@ namespace ClaudeLiveScreen
             AutomationElement.IsTogglePatternAvailableProperty, TogglePattern.ToggleStateProperty,
             AutomationElement.IsExpandCollapsePatternAvailableProperty, ExpandCollapsePattern.ExpandCollapseStateProperty,
             AutomationElement.IsSelectionItemPatternAvailableProperty, SelectionItemPattern.IsSelectedProperty,
-            AutomationElement.IsInvokePatternAvailableProperty };
+            AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.RuntimeIdProperty };
 
         static readonly HashSet<string> Interactive = new HashSet<string> {
             "button", "edit", "hyperlink", "checkbox", "radiobutton", "combobox", "menuitem", "tabitem",
@@ -147,6 +147,7 @@ namespace ClaudeLiveScreen
                         while (c != null && guard++ < 2000)
                         {
                             queue.Enqueue(c);
+                            if (sw.ElapsedMilliseconds > budgetMs) break;   // still queued, so the outer loop marks it truncated
                             c = walker.GetNextSibling(c, cr);
                         }
                     }
@@ -198,6 +199,8 @@ namespace ClaudeLiveScreen
                     e.Rect = new Box((int)rr.X, (int)rr.Y, (int)rr.Width, (int)rr.Height);
             }
             if (e.Rect.IsEmpty) return null;
+            var rid = Cached(el, AutomationElement.RuntimeIdProperty) as int[];
+            if (rid != null) e.RuntimeId = string.Join(".", Array.ConvertAll(rid, delegate(int i) { return i.ToString(CultureInfo.InvariantCulture); }));
             e.Password = CachedBool(el, AutomationElement.IsPasswordProperty);
             e.Disabled = !CachedBool(el, AutomationElement.IsEnabledProperty);
             e.Focused = CachedBool(el, AutomationElement.HasKeyboardFocusProperty);
@@ -332,8 +335,12 @@ namespace ClaudeLiveScreen
         public static Bitmap Capture(Box area)
         {
             var bmp = new Bitmap(area.W, area.H, PixelFormat.Format24bppRgb);
-            using (var g = Graphics.FromImage(bmp))
-                g.CopyFromScreen(area.X, area.Y, 0, 0, new Size(area.W, area.H), CopyPixelOperation.SourceCopy);
+            try
+            {
+                using (var g = Graphics.FromImage(bmp))
+                    g.CopyFromScreen(area.X, area.Y, 0, 0, new Size(area.W, area.H), CopyPixelOperation.SourceCopy);
+            }
+            catch { bmp.Dispose(); throw; }   // the copy fails while the PC is locked
             return bmp;
         }
 
@@ -398,7 +405,7 @@ namespace ClaudeLiveScreen
             var ae = e != null ? e.Native as AutomationElement : null;
             int x, y;
             if (e != null) { x = e.Rect.CX; y = e.Rect.CY; }
-            else if (a.ContainsKey("x") && a.ContainsKey("y")) { x = (int)Json.GetNumber(a, "x", 0); y = (int)Json.GetNumber(a, "y", 0); }
+            else if (a.ContainsKey("x") && a.ContainsKey("y")) { x = Json.GetInt(a, "x", 0); y = Json.GetInt(a, "y", 0); }
             else { x = int.MinValue; y = int.MinValue; }
             bool hasPoint = x != int.MinValue;
             string what = e != null ? e.Line(true) : (hasPoint ? "(" + x + "," + y + ")" : "the focused element");
@@ -432,6 +439,7 @@ namespace ClaudeLiveScreen
                     { ((ValuePattern)vp).SetValue(text); return "set text of " + what; }
                     ae.SetFocus();
                     Thread.Sleep(60);
+                    if (FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
                     Input.Keys("Ctrl+A");
                     Input.Type(text);
                     return "typed into " + what + " (replacing its text)";
@@ -461,7 +469,7 @@ namespace ClaudeLiveScreen
                 case "scroll":
                 {
                     if (!hasPoint) { var fg = Foreground(); if (fg == null) return "nothing to scroll"; x = fg.Rect.CX; y = fg.Rect.CY; }
-                    int amount = (int)Json.GetNumber(a, "amount", -3);
+                    int amount = Json.GetInt(a, "amount", -3);
                     Input.Wheel(x, y, amount);
                     return "scrolled " + (amount < 0 ? "down " + (-amount) : "up " + amount) + " at (" + x + "," + y + ")";
                 }
@@ -493,6 +501,7 @@ namespace ClaudeLiveScreen
         {
             Native.SetCursorPos(x, y);
             Thread.Sleep(30);
+            if (Native.GetSystemMetrics(23 /*SWAPBUTTON*/) != 0) right = !right;   // SendInput presses physical buttons
             uint down = right ? 0x0008u : 0x0002u, up = right ? 0x0010u : 0x0004u;
             int times = dbl ? 2 : 1;
             for (int i = 0; i < times; i++)
@@ -538,12 +547,14 @@ namespace ClaudeLiveScreen
         public static string Keys(string combo)
         {
             if (string.IsNullOrEmpty(combo)) return "no keys given";
+            if (combo == "+" || combo.EndsWith("++", StringComparison.Ordinal)) combo = combo.Substring(0, combo.Length - 1) + "plus";
             var parts = combo.Split('+');
             var vks = new List<ushort>();
             foreach (var raw in parts)
             {
                 string p = raw.Trim();
                 if (p.Length == 0) continue;
+                if (p.Equals("plus", StringComparison.OrdinalIgnoreCase)) p = "+";
                 ushort vk;
                 if (Named.TryGetValue(p, out vk)) { vks.Add(vk); continue; }
                 if (p.Length >= 2 && (p[0] == 'F' || p[0] == 'f'))
@@ -556,7 +567,15 @@ namespace ClaudeLiveScreen
                     char c = char.ToUpperInvariant(p[0]);
                     if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { vks.Add(c); continue; }
                     short s = Native.VkKeyScan(p[0]);
-                    if (s != -1) { vks.Add((ushort)(s & 0xFF)); continue; }
+                    if (s != -1)
+                    {
+                        // The high byte says which modifiers this layout needs for the character.
+                        if ((s & 0x100) != 0 && !vks.Contains(0x10)) vks.Add(0x10);
+                        if ((s & 0x200) != 0 && !vks.Contains(0x11)) vks.Add(0x11);
+                        if ((s & 0x400) != 0 && !vks.Contains(0x12)) vks.Add(0x12);
+                        vks.Add((ushort)(s & 0xFF));
+                        continue;
+                    }
                 }
                 return "don't know the key \"" + p + "\"";
             }
@@ -598,7 +617,8 @@ namespace ClaudeLiveScreen
 
         static void Send(params Native.INPUT[] inputs)
         {
-            Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
+            if (Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Native.INPUT))) != inputs.Length)
+                throw new InvalidOperationException("Windows blocked the mouse/keyboard input (is the PC locked or showing an admin prompt?).");
         }
     }
 

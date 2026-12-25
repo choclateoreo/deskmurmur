@@ -239,7 +239,8 @@ namespace ClaudeLiveScreen
             result = 0;
             if (v == null || v is bool) return false;
             if (v is string)
-                return double.TryParse(((string)v).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out result);
+                return double.TryParse(((string)v).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out result)
+                    && !double.IsNaN(result) && !double.IsInfinity(result);
             try { result = Convert.ToDouble(v, CultureInfo.InvariantCulture); return !double.IsNaN(result); }
             catch { return false; }
         }
@@ -249,6 +250,11 @@ namespace ClaudeLiveScreen
             object v; double r;
             if (d != null && d.TryGetValue(key, out v) && TryGetNumber(v, out r)) return r;
             return fallback;
+        }
+
+        public static int GetInt(Dictionary<string, object> d, string key, double fallback)
+        {
+            return (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, GetNumber(d, key, fallback)));
         }
 
         public static bool GetBool(Dictionary<string, object> d, string key, bool fallback)

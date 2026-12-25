@@ -275,7 +275,7 @@ namespace ClaudeLiveScreen
             var t = Tracker;
             var s = t.SnapNow();
             if (s == null) return "No active window (the desktop or lock screen may be showing).";
-            int max = (int)Json.GetNumber(a, "max_lines", cfg.ListLines);
+            int max = Json.GetInt(a, "max_lines", cfg.ListLines);
             var sb = new StringBuilder();
             sb.Append(s.Render(max));
             if (Json.GetBool(a, "windows", true))
@@ -294,18 +294,26 @@ namespace ClaudeLiveScreen
             return sb.ToString();
         }
 
+        // A cursor from before a restart is ahead of the log and would hide every change.
+        long Since(Tracker t, Dictionary<string, object> a)
+        {
+            long since = (long)Json.GetNumber(a, "since", lastReturnedSeq);
+            return since > t.Log.LastSeq ? 0 : since;
+        }
+
         string ScreenWait(Dictionary<string, object> a)
         {
             var t = Tracker;
-            int timeout = (int)Json.GetNumber(a, "timeout_seconds", 20);
+            int timeout = Json.GetInt(a, "timeout_seconds", 20);
             if (timeout < 1) timeout = 1; if (timeout > 120) timeout = 120;
-            long since = (long)Json.GetNumber(a, "since", lastReturnedSeq);
+            lastCall = DateTime.UtcNow.AddSeconds(timeout);   // waiting isn't idle
+            long since = Since(t, a);
             string kinds = Json.GetString(a, "kinds");
             Func<ChangeEvent, bool> filter = null;
             if (!string.IsNullOrEmpty(kinds))
             {
                 var set = new HashSet<string>(kinds.ToLowerInvariant().Replace(" ", "").Split(','));
-                filter = delegate(ChangeEvent e) { return set.Contains(e.Kind); };
+                filter = delegate(ChangeEvent e) { return set.Contains("all") || set.Contains(e.Kind); };
             }
             var evs = t.Log.WaitSince(since, timeout * 1000, filter);
             if (evs.Count == 0)
@@ -323,7 +331,7 @@ namespace ClaudeLiveScreen
         string ScreenChanges(Dictionary<string, object> a)
         {
             var t = Tracker;
-            long since = (long)Json.GetNumber(a, "since", lastReturnedSeq);
+            long since = Since(t, a);
             var evs = t.Log.Since(since);
             if (evs.Count == 0)
             {
@@ -366,8 +374,8 @@ namespace ClaudeLiveScreen
             }
             if (hits > 0) return sb.ToString().TrimEnd();
             if (!cfg.OcrEnabled) return "No UI element matches \"" + text + "\".";
-            var fg = screen.Foreground();
-            var o = screen.Ocr(fg != null && !fg.Rect.IsEmpty ? fg.Rect.Intersect(screen.VirtualScreen()) : screen.VirtualScreen());
+            string label;
+            var o = screen.Ocr(ResolveArea(Obj("area", "window"), out label));
             foreach (var l in o.Lines)
                 if (Has(l.Text, text)) { sb.Append("ocr \"").Append(Fmt.Clip(l.Text, 100)).Append("\" @(").Append(l.Rect.CX).Append(',').Append(l.Rect.CY).Append(")\n"); hits++; }
             if (hits > 0) return "Not in the UI tree, but OCR sees it (click with screen_act x,y):\n" + sb.ToString().TrimEnd();
@@ -388,8 +396,8 @@ namespace ClaudeLiveScreen
             if (win.IsEmpty) win = vs;
             if (area == "region" || (a.ContainsKey("w") && a.ContainsKey("h") && area == "auto"))
             {
-                var r = new Box((int)Json.GetNumber(a, "x", 0), (int)Json.GetNumber(a, "y", 0),
-                                (int)Json.GetNumber(a, "w", 0), (int)Json.GetNumber(a, "h", 0)).Intersect(vs);
+                var r = new Box(Json.GetInt(a, "x", 0), Json.GetInt(a, "y", 0),
+                                Json.GetInt(a, "w", 0), Json.GetInt(a, "h", 0)).Intersect(vs);
                 label = "region";
                 if (!r.IsEmpty) return r;
             }
@@ -439,7 +447,7 @@ namespace ClaudeLiveScreen
             string label;
             var box = ResolveArea(a, out label);
             var o = new GlanceOptions();
-            o.MaxEdge = (int)Json.GetNumber(a, "max_edge", cfg.GlanceMaxEdge);
+            o.MaxEdge = Json.GetInt(a, "max_edge", cfg.GlanceMaxEdge);
             if (o.MaxEdge < 160) o.MaxEdge = 160; if (o.MaxEdge > 1568) o.MaxEdge = 1568;
             o.Quality = cfg.GlanceQuality;
             o.Grayscale = Json.GetBool(a, "grayscale", cfg.GlanceGrayscale);
@@ -474,6 +482,13 @@ namespace ClaudeLiveScreen
 
         string ScreenAct(Dictionary<string, object> a)
         {
+            foreach (var k in new[] { "x", "y" })   // an unreadable coordinate would otherwise count as 0
+            {
+                object v; double n;
+                if (!a.TryGetValue(k, out v)) continue;
+                if (v == null) a.Remove(k);
+                else if (!Json.TryGetNumber(v, out n)) return k + " must be a number.";
+            }
             var t = Tracker;
             var before = t.LastSnapshot;
             string wantId = Json.GetString(a, "id");
@@ -485,7 +500,10 @@ namespace ClaudeLiveScreen
             string result = screen.Act(before, a);
             NotifyOverlay(a, before);
             Thread.Sleep(450);
-            var after = t.SnapNow();
+            Snapshot after;
+            try { after = t.SnapNow(); }
+            // Not an error: that would read as "the action failed" and get it done twice.
+            catch (Exception ex) { return result + "\nCouldn't read the screen afterwards: " + ex.Message; }
             var lines = SnapshotDiff.Compare(before, after, 25);
             var sb = new StringBuilder(result);
             if (after != null && before != null && after.Window != null && before.Window != null && after.Window.Handle != before.Window.Handle)
@@ -510,7 +528,7 @@ namespace ClaudeLiveScreen
             int x, y;
             var e = snap != null ? snap.Find(Json.GetString(a, "id") ?? "") : null;
             if (e != null) { x = e.Rect.CX; y = e.Rect.CY; }
-            else if (a.ContainsKey("x") && a.ContainsKey("y")) { x = (int)Json.GetNumber(a, "x", 0); y = (int)Json.GetNumber(a, "y", 0); }
+            else if (a.ContainsKey("x") && a.ContainsKey("y")) { x = Json.GetInt(a, "x", 0); y = Json.GetInt(a, "y", 0); }
             else return;
             string kind = action == "invoke" ? "click" : action;
             OverlayLink.Send(cfg.OverlayPort, "post", kind, x, y);
@@ -541,9 +559,13 @@ namespace ClaudeLiveScreen
             string s = Json.Write(msg, false);
             lock (writeGate)
             {
-                output.Write(s);
-                output.Write('\n');
-                output.Flush();
+                try
+                {
+                    output.Write(s);
+                    output.Write('\n');
+                    output.Flush();
+                }
+                catch (IOException) { }   // Claude has closed the pipe; throwing on a pool thread would crash
             }
         }
 

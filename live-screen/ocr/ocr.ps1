@@ -15,7 +15,7 @@ $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
 })[0]
 function Await($op, [Type]$type) {
     $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
-    $t.Wait(30000) | Out-Null
+    if (-not $t.Wait(30000)) { throw "Windows OCR timed out." }
     $t.Result
 }
 

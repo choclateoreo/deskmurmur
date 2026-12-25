@@ -142,9 +142,9 @@ namespace ClaudeLiveScreen
         {
             Native.MakeDpiAware();
             var cfg = Config.Load();
-            int seconds = 1740;
+            int seconds = 1740, n;
             for (int i = 1; i + 1 < args.Length; i++)
-                if (args[i] == "--seconds") int.TryParse(args[i + 1], out seconds);
+                if (args[i] == "--seconds" && int.TryParse(args[i + 1], out n)) seconds = Math.Min(n, int.MaxValue / 1000); // Thread.Sleep's limit
             var t = new Tracker(new WinScreen(cfg));
             t.MaxElements = cfg.MaxElements;
             var gate = new object();

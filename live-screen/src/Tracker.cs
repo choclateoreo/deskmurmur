@@ -83,7 +83,8 @@ namespace ClaudeLiveScreen
         // earlier still means the same element (or is unknown), never a different one.
         Dictionary<string, string> idMap = new Dictionary<string, string>();
         long idWindow;
-        int nextId = 1;
+        static int nextId;                  // never restarts: an old id must not name a new element
+        long snapStarted, snapStored;       // so a slow, older read can't replace a newer one
 
         public Tracker(IScreen screen) { this.screen = screen; }
 
@@ -96,17 +97,38 @@ namespace ClaudeLiveScreen
                 {
                     idMap = new Dictionary<string, string>();
                     idWindow = s.Window.Handle;
-                    nextId = 1;
                 }
                 var seen = new Dictionary<string, int>();
+                var total = new Dictionary<string, int>();
+                int owned = 0, kept = 0;
+                foreach (var e in s.Elements)
+                {
+                    int c; total.TryGetValue(e.Key, out c); total[e.Key] = c + 1;
+                    if (string.IsNullOrEmpty(e.RuntimeId)) continue;
+                    owned++;
+                    if (idMap.ContainsKey(e.Key + "@" + e.RuntimeId)) kept++;
+                }
+                // Some apps give new runtime ids on every read. In those, a name that was always unique keeps its id.
+                bool renewed = kept * 2 < owned;
                 foreach (var e in s.Elements)
                 {
                     int n;
                     seen.TryGetValue(e.Key, out n);
                     seen[e.Key] = n + 1;
-                    string k = e.Key + "#" + n;
-                    string id;
-                    if (!idMap.TryGetValue(k, out id)) { id = "e" + (nextId++).ToString(System.Globalization.CultureInfo.InvariantCulture); idMap[k] = id; }
+                    // Windows' own id tells rows with the same button apart; their order doesn't once a row is gone.
+                    bool own = !string.IsNullOrEmpty(e.RuntimeId);
+                    string k = e.Key + (own ? "@" + e.RuntimeId : "#" + n), only, id;
+                    bool known = idMap.TryGetValue("only " + e.Key, out only);
+                    if (!idMap.TryGetValue(k, out id))
+                    {
+                        bool same = own && renewed && total[e.Key] == 1 && !string.IsNullOrEmpty(only);
+                        if (same) idMap.Remove(idMap["last " + e.Key]);   // two elements must never share an id
+                        id = same ? only
+                            : "e" + Interlocked.Increment(ref nextId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        idMap[k] = id;
+                    }
+                    if (own) idMap["only " + e.Key] = total[e.Key] == 1 && (!known || only == id) ? id : "";
+                    if (own && total[e.Key] == 1) idMap["last " + e.Key] = k;
                     e.Id = id;
                 }
             }
@@ -170,6 +192,9 @@ namespace ClaudeLiveScreen
                 Log.Add("window", "now in " + fg.Describe());
                 lastFg = fg;
                 lastThumb = null;
+                // Drop the old window's area, and read again soon: a new window is often still loading.
+                lock (snapGate) dirty = false;
+                MarkDirty(new Box(0, 0, 0, 0));
                 RefreshSnapshot(fg, true);
                 return;
             }
@@ -236,11 +261,12 @@ namespace ClaudeLiveScreen
         Snapshot RefreshSnapshot(WindowInfo fg, bool announce)
         {
             Snapshot s = null;
+            long n = Interlocked.Increment(ref snapStarted);
             try { s = screen.Snap(fg, MaxElements, SnapBudgetMs); }
             catch (Exception ex) { Log.Add("info", "could not read UI of " + fg.Process + ": " + ex.Message); }
             if (s == null) return null;
             Stabilize(s);
-            lock (snapGate) lastSnap = s;
+            Store(s, n);
             if (announce)
             {
                 int interactive = 0;
@@ -250,14 +276,21 @@ namespace ClaudeLiveScreen
             return s;
         }
 
-        // Fresh snapshot on demand (screen_now). Updates the baseline too.
+        void Store(Snapshot s, long n)
+        {
+            lock (snapGate) if (n > snapStored) { snapStored = n; lastSnap = s; }
+        }
+
+        // Fresh snapshot on demand (screen_now). Updates the baseline too, but not lastFg:
+        // only Tick may, or it would never report the window switch.
         public Snapshot SnapNow()
         {
             var fg = screen.Foreground();
             if (fg == null) return null;
+            long n = Interlocked.Increment(ref snapStarted);
             var s = screen.Snap(fg, MaxElements, SnapBudgetMs);
             Stabilize(s);
-            lock (snapGate) { lastSnap = s; lastFg = fg; }
+            Store(s, n);
             return s;
         }
 

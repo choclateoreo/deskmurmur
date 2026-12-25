@@ -47,17 +47,17 @@ namespace ClaudeLiveScreen
             if (d == null) return;
             BlockFullScreenshots = Json.GetBool(d, "blockFullScreenshots", BlockFullScreenshots);
             GlanceEnabled = Json.GetBool(d, "glanceEnabled", GlanceEnabled);
-            GlanceMaxEdge = Clamp((int)Json.GetNumber(d, "glanceMaxEdge", GlanceMaxEdge), 200, 1568);
-            GlanceQuality = Clamp((int)Json.GetNumber(d, "glanceQuality", GlanceQuality), 20, 95);
+            GlanceMaxEdge = Clamp(Json.GetInt(d, "glanceMaxEdge", GlanceMaxEdge), 200, 1568);
+            GlanceQuality = Clamp(Json.GetInt(d, "glanceQuality", GlanceQuality), 20, 95);
             GlanceGrayscale = Json.GetBool(d, "glanceGrayscale", GlanceGrayscale);
             OcrEnabled = Json.GetBool(d, "ocrEnabled", OcrEnabled);
-            MaxElements = Clamp((int)Json.GetNumber(d, "maxElements", MaxElements), 20, 3000);
-            ListLines = Clamp((int)Json.GetNumber(d, "listLines", ListLines), 10, 1000);
+            MaxElements = Clamp(Json.GetInt(d, "maxElements", MaxElements), 20, 3000);
+            ListLines = Clamp(Json.GetInt(d, "listLines", ListLines), 10, 1000);
             HookAfterAction = Json.GetBool(d, "hookAfterAction", HookAfterAction);
             ChannelPush = Json.GetBool(d, "channelPush", ChannelPush);
             NotifyOverlay = Json.GetBool(d, "notifyOverlay", NotifyOverlay);
-            OverlayPort = Clamp((int)Json.GetNumber(d, "overlayPort", OverlayPort), 1024, 65535);
-            IdleStopMinutes = Clamp((int)Json.GetNumber(d, "idleStopMinutes", IdleStopMinutes), 1, 1440);
+            OverlayPort = Clamp(Json.GetInt(d, "overlayPort", OverlayPort), 1024, 65535);
+            IdleStopMinutes = Clamp(Json.GetInt(d, "idleStopMinutes", IdleStopMinutes), 1, 1440);
             DebugLog = Json.GetBool(d, "debugLog", DebugLog);
         }
 

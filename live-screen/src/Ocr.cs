@@ -137,11 +137,11 @@ namespace ClaudeLiveScreen
                 using (var p = Process.Start(psi))
                 {
                     var errTask = p.StandardError.ReadToEndAsync();
-                    string outText = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(30000)) { try { p.Kill(); } catch { } error = "PowerShell OCR timed out"; return null; }
+                    var outTask = p.StandardOutput.ReadToEndAsync(); // a blocking read here would defeat the timeout below
+                    if (!p.WaitForExit(30000)) { try { p.Kill(); p.WaitForExit(5000); } catch { } error = "PowerShell OCR timed out"; return null; }
                     if (p.ExitCode != 0) { error = "PowerShell OCR failed: " + Fmt.Clip(errTask.Result, 300); return null; }
                     var lines = new List<string>();
-                    foreach (var l in outText.Split('\n')) { var t = l.TrimEnd('\r'); if (t.Length > 0) lines.Add(t); }
+                    foreach (var l in outTask.Result.Split('\n')) { var t = l.TrimEnd('\r'); if (t.Length > 0) lines.Add(t); }
                     return lines;
                 }
             }

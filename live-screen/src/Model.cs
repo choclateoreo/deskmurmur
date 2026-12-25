@@ -64,6 +64,7 @@ namespace ClaudeLiveScreen
         public string Name = "";
         public string Value;         // null if none; never set for password fields
         public string AutomationId = "";
+        public string RuntimeId = ""; // Windows' own id for this element while it exists
         public Box Rect;
         public bool Focused, Disabled, Password, Focusable;
         public string State;         // checked / unchecked / expanded / collapsed / selected, or null
@@ -250,18 +251,18 @@ namespace ClaudeLiveScreen
     {
         readonly object gate = new object();
         readonly List<ChangeEvent> items = new List<ChangeEvent>();
-        long seq;
+        static long seq;             // shared, so cursors stay valid when the watcher restarts after idling
         public int Capacity = 500;
         public event Action<ChangeEvent> Added;
 
-        public long LastSeq { get { lock (gate) return seq; } }
+        public long LastSeq { get { lock (gate) return Interlocked.Read(ref seq); } }
 
         public ChangeEvent Add(string kind, string text)
         {
             ChangeEvent e;
             lock (gate)
             {
-                e = new ChangeEvent { Seq = ++seq, Time = DateTime.Now, Kind = kind, Text = text };
+                e = new ChangeEvent { Seq = Interlocked.Increment(ref seq), Time = DateTime.Now, Kind = kind, Text = text };
                 items.Add(e);
                 if (items.Count > Capacity) items.RemoveRange(0, items.Count - Capacity);
                 Monitor.PulseAll(gate);

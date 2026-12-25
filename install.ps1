@@ -12,20 +12,21 @@ $models = @(  # the quick one listens for "Hey Claude", the better one hears req
 
 function Quietly([scriptblock]$command) {  # Windows PowerShell treats anything a program writes to stderr as a failure
     $ErrorActionPreference = 'Continue'
-    & $command 2>$null
+    try { & $command 2>$null } catch { }  # a broken program found on this PC must not stop the search for a good one
 }
 function Find-Python {
-    $check = "import sys,os,tkinter,winsound; d=sys.base_prefix; n='python%d%d.dll'%sys.version_info[:2]; ok=sys.version_info>=(3,9) and sys.maxsize>2**32 and 'WindowsApps' not in d and os.path.exists(os.path.join(d,n)); print(d+'|'+n if ok else '')"
+    $check = "import sys,os,tkinter,winsound; d=sys.base_prefix; n='python%d%d.dll'%sys.version_info[:2]; ok=sys.version_info>=(3,9) and sys.maxsize>2**32 and 'WindowsApps' not in d and os.path.exists(os.path.join(d,n)); print(ascii(d)[1:-1]+'|'+n if ok else '')"
     $places = @(Get-Command python -All -ErrorAction SilentlyContinue | Where-Object Source -notlike '*WindowsApps*' | ForEach-Object Source) +
         @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:LOCALAPPDATA\Python\pythoncore-3*\python.exe", "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
     foreach ($exe in $places) {
         $found = Quietly { & $exe -c $check }
-        if ($found) { return $found }
+        if ($found) { return [regex]::Unescape($found) }  # sent as plain ASCII, or an accented user name arrives garbled
     }
 }
 function Find-FFmpeg {  # needs version 8 or newer, built with Whisper
     $places = @(Get-Command ffmpeg -All -ErrorAction SilentlyContinue | ForEach-Object Source) +
-        @(Get-ChildItem "$PSScriptRoot\ffmpeg.exe", "$App\ffmpeg.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        @(Get-Item -LiteralPath "$PSScriptRoot\ffmpeg.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName) +
+        @(Get-ChildItem "$App\ffmpeg.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin\ffmpeg.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
     foreach ($exe in $places) {
         if ((Quietly { & $exe -hide_banner -filters }) -match '\swhisper\s') { return $exe }
     }
@@ -94,9 +95,9 @@ try {
     # 4. Files, built on this PC from the source in this folder
     Write-Host "`nBuilding the app..."
     New-Item -ItemType Directory -Force "$App\live-screen" | Out-Null
-    Copy-Item "$PSScriptRoot\app\*" $App -Force
-    Copy-Item "$PSScriptRoot\.claude-plugin\plugin.json" $App -Force  # its version is how the app knows when it is out of date
-    Copy-Item "$PSScriptRoot\live-screen\ocr\ocr.ps1" "$App\live-screen" -Force
+    Get-ChildItem -LiteralPath "$PSScriptRoot\app" | Copy-Item -Destination $App -Force  # literal, the folder may have [1] in its name
+    Copy-Item -LiteralPath "$PSScriptRoot\.claude-plugin\plugin.json" $App -Force  # its version is how the app knows when it is out of date
+    Copy-Item -LiteralPath "$PSScriptRoot\live-screen\ocr\ocr.ps1" "$App\live-screen" -Force
     $net = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
     $csc = "$net\csc.exe"
     if (-not (Test-Path $csc)) { throw "Turn on .NET Framework 4.8 in 'Turn Windows features on or off', then run this again." }
@@ -122,9 +123,10 @@ try {
     }
 
     # 6. Settings, keeping any you already have
-    $settings = if (Test-Path "$App\settings.json") { Get-Content "$App\settings.json" -Raw -Encoding utf8 | ConvertFrom-Json } else { [pscustomobject]@{ wake = $true } }
+    $settings = try { Get-Content "$App\settings.json" -Raw -Encoding utf8 | ConvertFrom-Json } catch { }
+    if (-not $settings) { $settings = [pscustomobject]@{ wake = $true } }  # first install, or a damaged file
     if ($ffmpeg -eq "$PSScriptRoot\ffmpeg.exe") {  # keep it with the app, this folder may be deleted later
-        Copy-Item $ffmpeg $App -Force
+        Copy-Item -LiteralPath $ffmpeg $App -Force
         $ffmpeg = "$App\ffmpeg.exe"
     }
     $settings | Add-Member ffmpeg $ffmpeg -Force

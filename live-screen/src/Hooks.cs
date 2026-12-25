@@ -228,13 +228,15 @@ namespace ClaudeLiveScreen
             if (g == null) return false;
             object ho;
             if (!g.TryGetValue("hooks", out ho) || !(ho is IList)) return false;
-            foreach (var h in (IList)ho)
-            {
-                var hd = h as Dictionary<string, object>;
-                string cmd = hd != null ? Json.GetString(hd, "command") : null;
-                if (cmd != null && cmd.IndexOf(Marker, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            }
+            foreach (var h in (IList)ho) if (IsOurHook(h)) return true;
             return false;
+        }
+
+        static bool IsOurHook(object h)
+        {
+            var hd = h as Dictionary<string, object>;
+            string cmd = hd != null ? Json.GetString(hd, "command") : null;
+            return cmd != null && cmd.IndexOf(Marker, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         static Dictionary<string, object> Group(string hookExe, string mode, int timeout, bool shellForm)
@@ -277,7 +279,16 @@ namespace ClaudeLiveScreen
                 var l = hooks[ev] as IList;
                 if (l == null) continue;
                 var keep = new List<object>();
-                foreach (var g in l) { if (IsOurs(g)) removed++; else keep.Add(g); }
+                foreach (var g in l)
+                {
+                    if (!IsOurs(g)) { keep.Add(g); continue; }
+                    removed++;
+                    // The user may have added their own hook to our group: keep that one.
+                    var group = (Dictionary<string, object>)g;
+                    var others = new List<object>();
+                    foreach (var h in (IList)group["hooks"]) if (!IsOurHook(h)) others.Add(h);
+                    if (others.Count > 0) { group["hooks"] = others; keep.Add(group); }
+                }
                 if (keep.Count == 0) hooks.Remove(ev); else hooks[ev] = keep;
             }
             if (hooks.Count == 0) s.Remove("hooks");
