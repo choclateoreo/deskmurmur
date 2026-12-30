@@ -56,6 +56,9 @@ The app is built on your PC from the source in this repo.
 | Open the box | Say "Hey Claude" or "Hey Jarvis" and what you want, press Ctrl+Alt+T, or open the app |
 | Ask or answer while the box is open | Just talk. An orange edge means it is listening. If you pause to think, go on within about three seconds and it adds that to your request |
 | Change your mind | Say "Hey Claude" again while it works |
+| Copy an answer | Press **Copy**, or select part of it and press Ctrl+C |
+| Have it talk | Menu > Read answers out loud, and pick a voice. Talk over it or say "stop" to interrupt |
+| Move the box | Drag it by its background. It snaps to corners and the middle, remembers its place, and opens on the screen you are using |
 | Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
 | Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
 | Turn "Hey Claude" off, change microphone, choose who answers, or quit | Menu |
@@ -100,12 +103,14 @@ If you added it as a Claude Code plugin, run `/plugin marketplace update deskmur
 - **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords, unless you [change its rules](#rules-and-instructions). Those are instructions to an AI, not a hard lock. Watch it.
 - **Anyone your microphone can hear can give it orders,** including a video on your speakers. While the box is open nobody has to say "Hey Claude", and a "yes" it overhears could count as your answer. It is told to ignore talk that is not meant for it, but it can get that wrong. Press Stop or Close when that matters.
 - Text on your screen could try to trick the AI. Don't use it around things you can't afford to get wrong.
+- The bar next to "Listening" moves when it hears you. If it stays empty, check the microphone under Menu. If the microphone drops out, the box opens it again within about ten seconds.
 - It understands English only, and can mishear words, mostly when there is noise. If it hears badly, pick the microphone closest to your mouth under Menu.
 - It reads normal apps well, and games badly.
 
 ## Privacy
 
-- Your voice is turned into text on your PC. Sound is never saved or uploaded.
+- Your voice is turned into text on your PC, on the graphics card if that is quicker. Sound is never saved or uploaded.
+- Answers are read out loud by the voices that come with Windows, so that text stays on your PC too. Claude's own voices only work in Anthropic's apps.
 - **While the box is open and listening, everything it hears goes to Claude as text,** including other people in the room. While it is closed, only what you say after the wake phrase does.
 - Claude also gets the screen text and small pictures it looks at to do the job.
 - With a free model from Ollama, all of that stays on your PC. DeskMurmur doesn't offer Ollama's cloud models.
