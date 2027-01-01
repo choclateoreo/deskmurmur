@@ -1,4 +1,6 @@
 settings.json
+settings.new
+error.txt
 model.bin
 base.bin
 *.exe

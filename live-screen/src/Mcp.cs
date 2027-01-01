@@ -51,8 +51,8 @@ namespace ClaudeLiveScreen
                         tracker = new Tracker(screen);
                         tracker.MaxElements = cfg.MaxElements;
                         tracker.Log.Added += OnChange;
-                        tracker.Start();
                     }
+                    tracker.Start();   // does nothing if it's watching already
                     return tracker;
                 }
             }
@@ -81,17 +81,16 @@ namespace ClaudeLiveScreen
         {
             while (true)
             {
-                Thread.Sleep(30000);
-                lock (trackerGate)
-                {
-                    if (tracker != null && !channelOn && (DateTime.UtcNow - lastCall).TotalMinutes >= cfg.IdleStopMinutes)
-                    {
-                        tracker.Stop();
-                        tracker.Log.Added -= OnChange;
-                        tracker = null;
-                    }
-                }
+                Thread.Sleep(5000);
+                Rest();
             }
+        }
+
+        // Stops watching when nobody has asked for the screen for a while. Element ids stay valid for when it starts again.
+        public void Rest()
+        {
+            lock (trackerGate)
+                if (tracker != null && tracker.Running && !channelOn && (DateTime.UtcNow - lastCall).TotalSeconds >= cfg.IdleStopSeconds) tracker.Stop();
         }
 
         public void Handle(Dictionary<string, object> msg)
@@ -190,7 +189,7 @@ namespace ClaudeLiveScreen
             nowP["max_lines"] = Prop("integer", "max element lines (default from config, ~120)");
             nowP["windows"] = Prop("boolean", "also list other open windows (default true)");
             tools.Add(Tool("screen_now",
-                "Text view of the screen right now: the active window and its readable UI elements (role, name, value, state, center point in real screen pixels, id for screen_act). Cheap; no image. Use this first.",
+                "Text view of the screen right now: the active window and its readable UI elements (role, name, value, state, center point in real screen pixels, id for screen_act). Long text ends in \u2026; screen_read with that id gives all of it. Cheap; no image. Use this first.",
                 nowP));
 
             var waitP = new Dictionary<string, object>();
@@ -207,13 +206,14 @@ namespace ClaudeLiveScreen
 
             var findP = new Dictionary<string, object>();
             findP["text"] = Prop("string", "text to look for in names, values and ids (case-insensitive)");
-            findP["role"] = Prop("string", "optional role filter, like button, edit, link, menu item");
+            findP["role"] = Prop("string", "optional role filter, like button, edit, hyperlink, menuitem");
             tools.Add(Tool("screen_find",
                 "Find UI elements in the active window by visible text, with their ids and real-pixel centers. Falls back to OCR if nothing in the UI tree matches.",
                 findP, "text"));
 
             var readP = AreaProps();
             readP["find"] = Prop("string", "optional text to look for; returns only matching lines");
+            readP["id"] = Prop("string", "an element id from screen_now / screen_find, to read that element's whole text instead of using OCR");
             tools.Add(Tool("screen_read",
                 "Read the text that is visibly drawn on screen with on-device Windows OCR (works for games, videos, images, remote desktops, anything without a UI tree). Returns text lines with real-pixel boxes. Text only, no image.",
                 readP));
@@ -232,7 +232,7 @@ namespace ClaudeLiveScreen
             actP["id"] = Prop("string", "element id from screen_now / screen_find (preferred)");
             actP["x"] = Prop("integer", "real screen x in physical pixels (if no id)");
             actP["y"] = Prop("integer", "real screen y in physical pixels (if no id)");
-            actP["text"] = Prop("string", "text for set_text / type");
+            actP["text"] = Prop("string", "text for set_text / type. A line break is typed as Shift+Enter (plain Enter in a spreadsheet, which goes to the next cell down), so it starts a new line in most apps; in a one-line field it can still submit, so leave it out there. To send, press Enter with action key");
             actP["keys"] = Prop("string", "for key: like Enter, Tab, Escape, Ctrl+S, Alt+F4, Down");
             actP["amount"] = Prop("integer", "for scroll: notches, negative = down (default -3)");
             tools.Add(Tool("screen_act",
@@ -280,7 +280,7 @@ namespace ClaudeLiveScreen
             sb.Append(s.Render(max));
             if (Json.GetBool(a, "windows", true))
             {
-                var wins = screen.TopWindows(12);
+                var wins = screen.TopWindows(12, false);
                 if (wins.Count > 1)
                 {
                     sb.Append("Other windows:\n");
@@ -315,17 +315,22 @@ namespace ClaudeLiveScreen
                 var set = new HashSet<string>(kinds.ToLowerInvariant().Replace(" ", "").Split(','));
                 filter = delegate(ChangeEvent e) { return set.Contains("all") || set.Contains(e.Kind); };
             }
-            var evs = t.Log.WaitSince(since, timeout * 1000, filter);
+            List<ChangeEvent> evs;
+            t.BeginWait();
+            try { evs = t.Log.WaitSince(since, timeout * 1000, filter); }
+            finally { t.EndWait(); }
             if (evs.Count == 0)
             {
-                lastReturnedSeq = Math.Max(since, t.Log.LastSeq);
-                return "No change in " + timeout + "s. cursor=" + lastReturnedSeq;
+                var others = t.Log.Since(since);   // only with a filter; the cursor stays before them
+                lastReturnedSeq = since;
+                return (others.Count == 0 ? "No change in " + timeout + "s." : "None of those (" + kinds + ") in " + timeout + "s, but " + others.Count + " other changes: screen_changes lists them.") + " cursor=" + since;
             }
             // Give a burst a moment to finish so one action comes back as one answer.
             Thread.Sleep(250);
-            evs = t.Log.Since(since);
-            if (filter != null) evs = evs.FindAll(delegate(ChangeEvent e) { return filter(e); });
-            return RenderEvents(evs, t.Log.LastSeq);
+            var all = t.Log.Since(since);
+            evs = filter == null ? all : all.FindAll(delegate(ChangeEvent e) { return filter(e); });
+            if (all.Count == 0) return "No change in " + timeout + "s. cursor=" + since;   // the watcher stopped in between
+            return RenderEvents(evs, all[all.Count - 1].Seq, all.Count - evs.Count);
         }
 
         string ScreenChanges(Dictionary<string, object> a)
@@ -335,18 +340,19 @@ namespace ClaudeLiveScreen
             var evs = t.Log.Since(since);
             if (evs.Count == 0)
             {
-                lastReturnedSeq = Math.Max(since, t.Log.LastSeq);
-                return "Nothing changed. cursor=" + lastReturnedSeq;
+                lastReturnedSeq = since;
+                return "Nothing changed. cursor=" + since;
             }
-            return RenderEvents(evs, t.Log.LastSeq);
+            return RenderEvents(evs, evs[evs.Count - 1].Seq, 0);   // not LastSeq: one more may have come in since
         }
 
-        string RenderEvents(List<ChangeEvent> evs, long last)
+        string RenderEvents(List<ChangeEvent> evs, long last, int others)
         {
             var sb = new StringBuilder();
             int start = Math.Max(0, evs.Count - 40);
             if (start > 0) sb.Append("(").Append(start).Append(" older changes skipped)\n");
             for (int i = start; i < evs.Count; i++) sb.Append(evs[i].Line()).Append('\n');
+            if (others > 0) sb.Append("(and ").Append(others).Append(" changes of other kinds)\n");
             lastReturnedSeq = last;
             sb.Append("cursor=").Append(last);
             return sb.ToString();
@@ -355,7 +361,7 @@ namespace ClaudeLiveScreen
         string ScreenFind(Dictionary<string, object> a)
         {
             string text = (Json.GetString(a, "text") ?? "").Trim();
-            string role = (Json.GetString(a, "role") ?? "").Trim().ToLowerInvariant();
+            string role = Fmt.Role(Json.GetString(a, "role"));
             if (text.Length == 0) return "Give some text to look for.";
             var s = Tracker.SnapNow();
             var sb = new StringBuilder();
@@ -377,7 +383,7 @@ namespace ClaudeLiveScreen
             string label;
             var o = screen.Ocr(ResolveArea(Obj("area", "window"), out label));
             foreach (var l in o.Lines)
-                if (Has(l.Text, text)) { sb.Append("ocr \"").Append(Fmt.Clip(l.Text, 100)).Append("\" @(").Append(l.Rect.CX).Append(',').Append(l.Rect.CY).Append(")\n"); hits++; }
+                if (Has(l.Text, text)) { sb.Append("ocr ").Append(Fmt.Quote(l.Text, 100)).Append(" @(").Append(l.Rect.CX).Append(',').Append(l.Rect.CY).Append(")\n"); hits++; }
             if (hits > 0) return "Not in the UI tree, but OCR sees it (click with screen_act x,y):\n" + sb.ToString().TrimEnd();
             return "No UI element or on-screen text matches \"" + text + "\"" + (o.Error != null ? " (OCR: " + o.Error + ")" : "") + ".";
         }
@@ -420,6 +426,16 @@ namespace ClaudeLiveScreen
 
         string ScreenRead(Dictionary<string, object> a)
         {
+            string id = Json.GetString(a, "id");
+            if (!string.IsNullOrEmpty(id))
+            {
+                var s = Tracker.SnapNow();
+                var e = s != null ? s.Find(id) : null;
+                if (e == null) return Gone(id, s);
+                if (e.Password) return "That is a password field. live-screen never reads passwords.";
+                string all = screen.ReadAll(e) ?? "";
+                return all.Length == 0 ? "That element has no text." : "Text of " + id + ", from the screen:\n" + all;
+            }
             if (!cfg.OcrEnabled) return "OCR is turned off in config.json (ocrEnabled).";
             string label;
             var box = ResolveArea(a, out label);
@@ -433,7 +449,7 @@ namespace ClaudeLiveScreen
             foreach (var l in o.Lines)
             {
                 if (!string.IsNullOrEmpty(find) && !Has(l.Text, find)) continue;
-                sb.Append('"').Append(Fmt.Clip(l.Text, 160)).Append("\" @(").Append(l.Rect.CX).Append(',').Append(l.Rect.CY).Append(")\n");
+                sb.Append(Fmt.Quote(l.Text, 160)).Append(" @(").Append(l.Rect.CX).Append(',').Append(l.Rect.CY).Append(")\n");
                 if (++n >= 150) { sb.Append("...\n"); break; }
             }
             if (n == 0) sb.Append(string.IsNullOrEmpty(find) ? "(no text found)\n" : "(no line contains \"" + find + "\")\n");
@@ -480,6 +496,13 @@ namespace ClaudeLiveScreen
             return Obj("content", content);
         }
 
+        static string Gone(string id, Snapshot now)
+        {
+            return now != null && now.Truncated
+                ? "This window is too big or slow to read fully, and " + id + " wasn't in the part that was read, so nothing was done. It may still be there. Try once more, or use screen_find."
+                : "Element " + id + " isn't on screen any more. Call screen_now (or screen_find) for current ids.";
+        }
+
         string ScreenAct(Dictionary<string, object> a)
         {
             foreach (var k in new[] { "x", "y" })   // an unreadable coordinate would otherwise count as 0
@@ -494,8 +517,7 @@ namespace ClaudeLiveScreen
             string wantId = Json.GetString(a, "id");
             // Acting by id: read the screen fresh so the id can't point at something that's gone.
             if (before == null || wantId != null) before = t.SnapNow();
-            if (wantId != null && (before == null || before.Find(wantId) == null))
-                return "Element " + wantId + " isn't on screen any more. Call screen_now (or screen_find) for current ids.";
+            if (wantId != null && (before == null || before.Find(wantId) == null)) return Gone(wantId, before);
             long mark = t.Log.LastSeq;
             string result = screen.Act(before, a);
             NotifyOverlay(a, before);
@@ -509,6 +531,8 @@ namespace ClaudeLiveScreen
             if (after != null && before != null && after.Window != null && before.Window != null && after.Window.Handle != before.Window.Handle)
                 sb.Append("\nActive window is now ").Append(after.Window.Describe());
             if (lines.Count > 0) sb.Append("\nWhat changed:\n  ").Append(string.Join("\n  ", lines.ToArray()));
+            else if (after != null && after.Partial)
+                sb.Append("\nThere was no time to read the window fully again, so it isn't clear what changed. Look before you do it again.");
             else
             {
                 Box ch;

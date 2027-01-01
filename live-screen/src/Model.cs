@@ -52,8 +52,8 @@ namespace ClaudeLiveScreen
 
         public string Describe()
         {
-            string t = Fmt.Clip(Title, 90);
-            return (string.IsNullOrEmpty(Process) ? "?" : Process) + " \"" + t + "\" @(" + Rect + ")";
+            string t = Fmt.Quote(Title, 90);
+            return (string.IsNullOrEmpty(Process) ? "?" : Process) + " " + t + " @(" + Rect + ")";
         }
     }
 
@@ -77,10 +77,10 @@ namespace ClaudeLiveScreen
             var sb = new StringBuilder();
             if (withId && Id != null) sb.Append(Id).Append(' ');
             sb.Append(Role);
-            if (Name.Length > 0) sb.Append(" \"").Append(Fmt.Clip(Name, 80)).Append('"');
+            if (Name.Length > 0) sb.Append(' ').Append(Fmt.Quote(Name, 80));
             if (!Rect.IsEmpty) sb.AppendFormat(CultureInfo.InvariantCulture, " @({0},{1})", Rect.CX, Rect.CY);
             if (Password) sb.Append(" [password, hidden]");
-            else if (!string.IsNullOrEmpty(Value) && Value != Name) sb.Append(" value=\"").Append(Fmt.Clip(Value, 120)).Append('"');
+            else if (!string.IsNullOrEmpty(Value) && Value != Name) sb.Append(" value=").Append(Fmt.Quote(Value, 120));
             if (State != null) sb.Append(" [").Append(State).Append(']');
             if (Focused) sb.Append(" [focused]");
             if (Disabled) sb.Append(" [disabled]");
@@ -93,7 +93,8 @@ namespace ClaudeLiveScreen
         public WindowInfo Window;
         public List<Element> Elements = new List<Element>();
         public int Scanned;          // raw elements looked at
-        public bool Truncated;
+        public bool Truncated;       // there is more than what was read
+        public bool Partial;         // and what is missing is down to luck: it took too long, or something changed while it was being read
         public double Millis;
         public DateTime Time = DateTime.Now;
 
@@ -115,7 +116,7 @@ namespace ClaudeLiveScreen
                 n++;
             }
             if (Elements.Count == 0) sb.Append("(no readable UI elements: likely a game, video or canvas. Use screen_read for OCR text, or screen_glance.)\n");
-            if (Truncated) sb.Append("(element list was cut short to stay fast)\n");
+            if (Truncated) sb.Append("(element list was cut short to stay fast, so there may be more on screen)\n");
             return sb.ToString();
         }
     }
@@ -130,7 +131,7 @@ namespace ClaudeLiveScreen
             if (before == null || before.Window == null || after.Window == null || before.Window.Handle != after.Window.Handle)
                 return lines;
             if (before.Window.Title != after.Window.Title)
-                lines.Add("title: \"" + Fmt.Clip(before.Window.Title, 60) + "\" -> \"" + Fmt.Clip(after.Window.Title, 60) + "\"");
+                lines.Add("title: " + Fmt.Quote(before.Window.Title, 60) + " -> " + Fmt.Quote(after.Window.Title, 60));
 
             var a = Index(before.Elements);
             var b = Index(after.Elements);
@@ -144,17 +145,19 @@ namespace ClaudeLiveScreen
                 if (!a.TryGetValue(kv.Key, out old)) { added.Add(kv.Value); continue; }
                 var e = kv.Value;
                 if (!e.Password && (old.Value ?? "") != (e.Value ?? ""))
-                    changed.Add("~ " + e.Role + " \"" + Fmt.Clip(e.Name, 50) + "\" value: \"" + Fmt.Clip(old.Value ?? "", 50) + "\" -> \"" + Fmt.Clip(e.Value ?? "", 80) + "\" @(" + e.Rect.CX + "," + e.Rect.CY + ")");
+                    changed.Add("~ " + e.Role + " " + Fmt.Quote(e.Name, 50) + " value: " + Fmt.Quote(old.Value, 50) + " -> " + Fmt.Quote(e.Value, 80) + " @(" + e.Rect.CX + "," + e.Rect.CY + ")");
                 else if (old.State != e.State)
-                    changed.Add("~ " + e.Role + " \"" + Fmt.Clip(e.Name, 50) + "\" " + (old.State ?? "-") + " -> " + (e.State ?? "-"));
+                    changed.Add("~ " + e.Role + " " + Fmt.Quote(e.Name, 50) + " " + (old.State ?? "-") + " -> " + (e.State ?? "-"));
                 else if (old.Disabled != e.Disabled)
-                    changed.Add("~ " + e.Role + " \"" + Fmt.Clip(e.Name, 50) + "\" now " + (e.Disabled ? "disabled" : "enabled"));
+                    changed.Add("~ " + e.Role + " " + Fmt.Quote(e.Name, 50) + " now " + (e.Disabled ? "disabled" : "enabled"));
                 else if (!old.Focused && e.Focused)
                     changed.Add("~ focus -> " + e.Line(false));
                 else if (Math.Abs(old.Rect.CX - e.Rect.CX) > 40 || Math.Abs(old.Rect.CY - e.Rect.CY) > 40)
-                    changed.Add("~ moved " + e.Role + " \"" + Fmt.Clip(e.Name, 50) + "\" -> @(" + e.Rect.CX + "," + e.Rect.CY + ")");
+                    changed.Add("~ moved " + e.Role + " " + Fmt.Quote(e.Name, 50) + " -> @(" + e.Rect.CX + "," + e.Rect.CY + ")");
             }
-            foreach (var kv in a) if (!b.ContainsKey(kv.Key)) removed.Add(kv.Value);
+            // A read that broke off doesn't show what is gone, or what is new after it.
+            if (before.Partial) added.Clear();
+            if (!after.Partial) foreach (var kv in a) if (!b.ContainsKey(kv.Key)) removed.Add(kv.Value);
 
             // Lots of moves at once is a scroll; say so once instead of listing each.
             int moved = 0;
@@ -166,7 +169,7 @@ namespace ClaudeLiveScreen
             }
 
             foreach (var e in added) lines.Add("+ " + e.Line(withIds));
-            foreach (var e in removed) lines.Add("- " + e.Line(false));
+            foreach (var e in removed) lines.Add("- " + e.Line(false) + (after.Truncated ? " (or further down than what was read)" : ""));
             lines.AddRange(changed);
 
             if (lines.Count > maxLines)
@@ -255,6 +258,8 @@ namespace ClaudeLiveScreen
         public int Capacity = 500;
         public event Action<ChangeEvent> Added;
 
+        public void Clear() { lock (gate) items.Clear(); }
+
         public long LastSeq { get { lock (gate) return Interlocked.Read(ref seq); } }
 
         public ChangeEvent Add(string kind, string text)
@@ -311,6 +316,26 @@ namespace ClaudeLiveScreen
             return s.Substring(0, Math.Max(0, max - 1)) + "\u2026";
         }
 
+        // In quotes, for text from the screen: a quote inside it can't end it early and fake what follows.
+        public static string Quote(string s, int max) { return "\"" + Clip(s, max).Replace('"', '\'') + "\""; }
+
+        // The role names Claude may use for the ones Windows has: "link" is "hyperlink", "menu item" is "menuitem".
+        public static string Role(string s)
+        {
+            s = (s ?? "").Replace(" ", "").Replace("-", "").Replace("_", "").ToLowerInvariant();
+            switch (s)
+            {
+                case "link": return "hyperlink";
+                case "textbox": case "textfield": case "input": case "field": return "edit";
+                case "tab": return "tabitem";
+                case "dropdown": case "select": return "combobox";
+                case "radio": return "radiobutton";
+                case "label": return "text";
+                case "option": return "listitem";
+            }
+            return s;
+        }
+
         // Rough Claude vision token cost of an image of this size (pixels / 750).
         public static int ImageTokens(int w, int h) { return (int)Math.Ceiling(w * (double)h / 750.0); }
 
@@ -326,5 +351,111 @@ namespace ClaudeLiveScreen
         }
 
         public static int TextTokens(string s) { return s == null ? 0 : (s.Length + 3) / 4; }
+    }
+
+    // What may be typed and pressed. Kept apart from Windows so it can be tested anywhere.
+    public static class Guard
+    {
+        // Line breaks at the end are left out: in a chat, Enter sends. Returns the text with plain \n inside it.
+        public static string Typed(string text, out bool cut)
+        {
+            string s = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            string t = s.TrimEnd('\n');
+            cut = t.Length != s.Length;
+            return t;
+        }
+
+        static List<string> Parts(string keys)
+        {
+            var parts = new List<string>();
+            foreach (var raw in (keys ?? "").ToLowerInvariant().Split('+'))
+            {
+                string p = raw.Trim();
+                if (p == "control") p = "ctrl";
+                if (p == "windows") p = "win";
+                if (p == "esc") p = "escape";
+                if (p == "return") p = "enter";
+                if (p == "del") p = "delete";
+                parts.Add(p);   // "" stands for the + key itself
+            }
+            return parts;
+        }
+
+        static bool IsF(string p)
+        {
+            int n;
+            return p.Length >= 2 && p[0] == 'f' && int.TryParse(p.Substring(1), out n);
+        }
+
+        // In a password box only keys that can't put anything in it: no letters, and no pasting.
+        public static bool KeyIsSafeInPassword(string keys)
+        {
+            var parts = Parts(keys);
+            if (parts.Count == 1 && parts[0] == "win") return true;
+            foreach (var p in parts)
+                switch (p)
+                {
+                    case "tab": case "enter": case "escape": case "backspace": case "delete": case "up": case "down": case "left": case "right":
+                    case "home": case "end": case "pageup": case "pagedown": case "shift": case "ctrl": case "alt": break;
+                    default: if (!IsF(p)) return false; break;
+                }
+            return true;
+        }
+
+        static readonly HashSet<string> Terminals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "cmd", "powershell", "pwsh", "powershell_ise", "WindowsTerminal", "WindowsTerminalPreview", "conhost", "OpenConsole", "wsl", "wslhost", "bash", "git-bash",
+            "mintty", "alacritty", "wezterm-gui", "ConEmu", "ConEmu64", "Hyper", "Tabby", "putty", "kitty", "ubuntu" };
+
+        // In a spreadsheet Shift+Enter goes up a cell, so there a line break has to be a plain Enter.
+        public static bool IsSheet(string process, string title)
+        {
+            process = (process ?? "").ToLowerInvariant(); title = title ?? "";
+            return process == "excel" || title.EndsWith("LibreOffice Calc", StringComparison.Ordinal) || title.Contains("Google Sheets") || title.Contains(".xlsx") || title.Contains("Microsoft Excel");
+        }
+
+        public const string NoTerminal = "The owner's rules don't allow terminals or the Run box, so nothing was done. Tell them if that is the only way.";
+
+        // The rule against terminals, for what is about to happen in the window in front. Null if it's fine.
+        // runBox: a small dialog of Windows Explorer, which is what the Run box is.
+        public static string Terminal(string process, bool runBox, string action, string keys)
+        {
+            if (action == "key")
+            {
+                var parts = Parts(keys);
+                if (parts.Contains("win") && (parts.Contains("r") || parts.Contains("x"))) return NoTerminal;   // Run, and the menu that lists terminals
+            }
+            if (Terminals.Contains(process ?? ""))
+            {
+                if (action == "key")
+                {
+                    var parts = Parts(keys);   // leaving or closing it is fine
+                    if (parts.Contains("win") || parts.Contains("alt") && (parts.Contains("tab") || parts.Contains("f4") || parts.Contains("escape"))) return null;
+                    return NoTerminal;
+                }
+                if (action == "type" || action == "set_text" || action == "right_click") return NoTerminal;   // a right click pastes there
+            }
+            if (runBox && (action == "type" || action == "set_text")) return NoTerminal;
+            return null;
+        }
+
+        // A mouse position the way SendInput wants it: 0 to 65535 over all screens together. Rounded up, because Windows rounds down.
+        public static int Absolute(int at, int start, int size)
+        {
+            return size <= 0 ? 0 : (int)(((long)(at - start) * 65536 + size - 1) / size);
+        }
+
+        // Places to click on something, best first: the middle, then others spread over it.
+        public static List<KeyValuePair<int, int>> Spots(Box b)
+        {
+            var list = new List<KeyValuePair<int, int>>();
+            list.Add(new KeyValuePair<int, int>(b.CX, b.CY));
+            foreach (int y in new[] { 50, 20, 80 })
+                foreach (int x in new[] { 50, 30, 70, 10, 90 })
+                {
+                    var p = new KeyValuePair<int, int>(b.X + b.W * x / 100, b.Y + b.H * y / 100);
+                    if (!list.Contains(p)) list.Add(p);
+                }
+            return list;
+        }
     }
 }

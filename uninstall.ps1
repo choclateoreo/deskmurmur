@@ -9,3 +9,11 @@ if ($installed) { Remove-Item $app -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item "$HOME\deskmurmur-setup.txt" -ErrorAction SilentlyContinue
 if ($installed -and (Test-Path $app)) { "Some files in $app are still in use. Quit DeskMurmur, then run this again."; exit 1 }
 'DeskMurmur is removed.'
+# Claude Code keeps its chats in a folder named after the one it ran in, with a - for every other sign.
+$base = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { "$HOME\.claude" }
+$chats = "$base\projects\$($app -replace '[^a-zA-Z0-9]', '-')"
+if (Test-Path -LiteralPath $chats) {
+    "`nClaude Code still has the chats from DeskMurmur: what it heard, and the text it read from your screen. They are in`n$chats"
+    $answer = try { Read-Host 'Delete those too? (y/n)' } catch { 'n' }  # no window to ask in
+    if ($answer -match '^y') { Remove-Item -LiteralPath $chats -Recurse -Force; 'The chats are deleted.' } else { 'The chats stay there.' }
+}

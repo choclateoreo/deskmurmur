@@ -42,13 +42,14 @@ namespace ClaudeLiveScreen
     public interface IScreen
     {
         WindowInfo Foreground();
-        List<WindowInfo> TopWindows(int max);
+        List<WindowInfo> TopWindows(int max, bool dialogs);   // dialogs: also windows that belong to another one
         Box VirtualScreen();
         Snapshot Snap(WindowInfo w, int maxElements, int budgetMs);
         Thumb Thumb(Box area, int w, int h);
         GlanceImage Glance(Box area, GlanceOptions o);
         OcrResult Ocr(Box area);
         string Act(Snapshot last, Dictionary<string, object> args);
+        string ReadAll(Element e);             // everything one element says
         // Raised from UI Automation for focus moves and windows opening/closing.
         event Action<string, string> Signal;   // (kind, text)
         void StartEvents();
@@ -66,6 +67,8 @@ namespace ClaudeLiveScreen
         public int MaxElements = 400;
         public int SnapBudgetMs = 1500;
         public int DiffLines = 30;
+        public int WaitReadMs = 1000;       // how often to read the UI again while someone waits for a change
+        public int WindowListMs = 1000;     // how often to look for windows that closed
 
         readonly object snapGate = new object();
         Snapshot lastSnap;
@@ -76,6 +79,11 @@ namespace ClaudeLiveScreen
         bool dirty;
         Thread thread;
         volatile bool running;
+        int run;                            // which start this is, so an older thread ends after a quick stop and start
+        int waiting;                        // how many screen_wait calls are waiting
+        DateTime lastRead = DateTime.MinValue, lastList = DateTime.MinValue;
+        double readMs;
+        Dictionary<long, string> windows;   // the open ones, to notice when one closes
         public Box LastChangedBox;          // screen area of the latest visual change
         public DateTime LastChangedAt = DateTime.MinValue;
 
@@ -83,16 +91,36 @@ namespace ClaudeLiveScreen
         // earlier still means the same element (or is unknown), never a different one.
         Dictionary<string, string> idMap = new Dictionary<string, string>();
         long idWindow;
+        readonly HashSet<string> secrets = new HashSet<string>();   // fields that were password boxes, which a site can turn into plain ones to show what's in them
         static int nextId;                  // never restarts: an old id must not name a new element
         long snapStarted, snapStored;       // so a slow, older read can't replace a newer one
 
         public Tracker(IScreen screen) { this.screen = screen; }
+
+        // Once a password box, always one, also after its "show password" button.
+        void HideSecrets(Snapshot s)
+        {
+            string window = s.Window.Handle.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|";
+            if (secrets.Count > 5000) secrets.Clear();
+            foreach (var e in s.Elements)
+            {
+                string id = string.IsNullOrEmpty(e.RuntimeId) ? null : window + "@" + e.RuntimeId;
+                string name = e.Name.Length > 0 || e.AutomationId.Length > 0 ? window + e.Key : null;
+                if (e.Password)
+                {
+                    if (id != null) secrets.Add(id);
+                    if (name != null) secrets.Add(name);
+                }
+                else if (e.Role == "edit" && (id != null && secrets.Contains(id) || name != null && secrets.Contains(name))) { e.Password = true; e.Value = null; }
+            }
+        }
 
         void Stabilize(Snapshot s)
         {
             if (s == null || s.Window == null) return;
             lock (snapGate)
             {
+                HideSecrets(s);
                 if (s.Window.Handle != idWindow || idMap.Count > 20000)
                 {
                     idMap = new Dictionary<string, string>();
@@ -139,10 +167,13 @@ namespace ClaudeLiveScreen
         public void Start()
         {
             if (running) return;
+            lock (snapGate) { lastSnap = null; lastFg = null; lastThumb = null; windows = null; dirty = false; }   // what was there before a break is old news
+            Log.Clear();
             running = true;
+            int mine = Interlocked.Increment(ref run);
             screen.Signal += OnSignal;
             try { screen.StartEvents(); } catch (Exception ex) { Log.Add("info", "UI Automation events unavailable (" + ex.Message + "), polling only"); }
-            thread = new Thread(Loop);
+            thread = new Thread(delegate() { Loop(mine); });
             thread.IsBackground = true;
             thread.Name = "screen-tracker";
             thread.Start();
@@ -153,7 +184,15 @@ namespace ClaudeLiveScreen
             running = false;
             screen.Signal -= OnSignal;
             try { screen.StopEvents(); } catch { }
+            lock (snapGate) { lastSnap = null; }   // don't keep what was on screen
+            Log.Clear();
         }
+
+        public bool Running { get { return running; } }
+
+        // While someone waits, the UI is read again every second: a few letters change too few pixels to notice.
+        public void BeginWait() { Interlocked.Increment(ref waiting); }
+        public void EndWait() { Interlocked.Decrement(ref waiting); }
 
         void OnSignal(string kind, string text)
         {
@@ -171,19 +210,33 @@ namespace ClaudeLiveScreen
             }
         }
 
-        void Loop()
+        void Loop(int mine)
         {
-            while (running)
+            while (running && mine == run)
             {
                 try { Tick(); }
                 catch (Exception ex) { Log.Add("info", "watcher hiccup: " + ex.Message); Thread.Sleep(1000); }
                 Thread.Sleep(PollMs);
             }
+            lock (snapGate) if (!running) { lastSnap = null; Log.Clear(); }   // Stop may have come in the middle of a look
+        }
+
+        // Windows tells nobody that a window of another app closed, so compare the lists.
+        void ListWindows()
+        {
+            if ((DateTime.UtcNow - lastList).TotalMilliseconds < WindowListMs) return;
+            lastList = DateTime.UtcNow;
+            var now = new Dictionary<long, string>();
+            foreach (var w in screen.TopWindows(1000, true)) now[w.Handle] = w.Describe();
+            if (windows != null)
+                foreach (var kv in windows) if (!now.ContainsKey(kv.Key)) Log.Add("closed", kv.Value);
+            windows = now;
         }
 
         // One polling step. Public so tests can drive it without a thread.
         public void Tick()
         {
+            ListWindows();
             var fg = screen.Foreground();
             if (fg == null) return;
 
@@ -222,9 +275,10 @@ namespace ClaudeLiveScreen
                                 LastChangedBox = ch;
                                 LastChangedAt = DateTime.UtcNow;
                                 MarkDirty(ch);
-                            }
+                                lastThumb = t;
+                            }   // else keep the old one, so that small changes add up
                         }
-                        lastThumb = t;
+                        else lastThumb = t;
                     }
                 }
             }
@@ -238,7 +292,9 @@ namespace ClaudeLiveScreen
                 box = dirtyBox;
                 if (go) dirty = false;
             }
-            if (go) DiffNow(fg, box);
+            if (go) { DiffNow(fg, box); return; }
+            // A slow window is read less often.
+            if (waiting > 0 && (DateTime.UtcNow - lastRead).TotalMilliseconds >= Math.Max(WaitReadMs, readMs * 3)) DiffNow(fg, new Box(0, 0, 0, 0));
         }
 
         void DiffNow(WindowInfo fg, Box changedArea)
@@ -264,7 +320,9 @@ namespace ClaudeLiveScreen
             long n = Interlocked.Increment(ref snapStarted);
             try { s = screen.Snap(fg, MaxElements, SnapBudgetMs); }
             catch (Exception ex) { Log.Add("info", "could not read UI of " + fg.Process + ": " + ex.Message); }
+            lastRead = DateTime.UtcNow;
             if (s == null) return null;
+            readMs = s.Millis;
             Stabilize(s);
             Store(s, n);
             if (announce)

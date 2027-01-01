@@ -71,19 +71,20 @@ namespace ClaudeLiveScreen
             }
         }
 
-        public List<WindowInfo> TopWindows(int max)
+        public List<WindowInfo> TopWindows(int max, bool dialogs)
         {
             var list = new List<WindowInfo>();
             Native.EnumWindows(delegate(IntPtr h, IntPtr l)
             {
                 if (list.Count >= max) return false;
                 if (!Native.IsWindowVisible(h) || Native.GetWindowTextLength(h) == 0) return true;
-                if (Native.GetWindow(h, 4 /*GW_OWNER*/) != IntPtr.Zero) return true;
+                if (!dialogs && Native.GetWindow(h, 4 /*GW_OWNER*/) != IntPtr.Zero) return true;
                 long ex = Native.GetWindowLongPtr(h, -20).ToInt64();
                 if ((ex & 0x80) != 0) return true;   // WS_EX_TOOLWINDOW
                 int cloaked;
                 if (Native.DwmGetWindowAttribute(h, 14 /*CLOAKED*/, out cloaked, 4) == 0 && cloaked != 0) return true;
-                list.Add(Describe(h));
+                var w = Describe(h);
+                if (!dialogs || OwnerPid == 0 || w.Pid != OwnerPid) list.Add(w);   // the box that started this comes and goes by itself
                 return true;
             }, IntPtr.Zero);
             return list;
@@ -135,7 +136,7 @@ namespace ClaudeLiveScreen
                 queue.Enqueue(root);
                 while (queue.Count > 0)
                 {
-                    if (snap.Scanned >= maxElements || sw.ElapsedMilliseconds > budgetMs) { snap.Truncated = true; break; }
+                    if (snap.Scanned >= maxElements || sw.ElapsedMilliseconds > budgetMs) { snap.Truncated = true; snap.Partial = snap.Scanned < maxElements; break; }
                     var el = queue.Dequeue();
                     snap.Scanned++;
                     var e = Convert(el);
@@ -144,14 +145,22 @@ namespace ClaudeLiveScreen
                     {
                         var c = walker.GetFirstChild(el, cr);
                         int guard = 0;
-                        while (c != null && guard++ < 2000)
+                        while (c != null)
                         {
+                            if (guard++ >= 2000) { snap.Truncated = true; break; }
                             queue.Enqueue(c);
-                            if (sw.ElapsedMilliseconds > budgetMs) break;   // still queued, so the outer loop marks it truncated
+                            if (sw.ElapsedMilliseconds > budgetMs) { snap.Truncated = snap.Partial = true; break; }
                             c = walker.GetNextSibling(c, cr);
                         }
                     }
-                    catch { }
+                    catch { snap.Truncated = snap.Partial = true; }   // something went away while it was being read, and the rest after it is unknown
+                }
+                // Out of time: these were found already, and what they say came with them.
+                while (queue.Count > 0 && snap.Scanned < maxElements * 3)
+                {
+                    snap.Scanned++;
+                    var e = Convert(queue.Dequeue());
+                    if (e != null) found.Add(e);
                 }
             }
             // Reading order: top to bottom, then left to right.
@@ -267,7 +276,7 @@ namespace ClaudeLiveScreen
                 if (c.ProcessId == myPid) return;
                 var r = c.BoundingRectangle;
                 string role = c.ControlType != null ? c.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLowerInvariant() : "element";
-                string name = Fmt.Clip(c.Name ?? "", 70);
+                string name = Fmt.Clip(c.Name ?? "", 70).Replace('"', '\'');
                 string key = role + "|" + name + "|" + (int)r.X + "," + (int)r.Y;
                 if (key == lastFocusKey && (DateTime.UtcNow - lastFocusAt).TotalMilliseconds < 1500) return;
                 lastFocusKey = key; lastFocusAt = DateTime.UtcNow;
@@ -288,7 +297,7 @@ namespace ClaudeLiveScreen
                 string role = c.ControlType != null ? c.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLowerInvariant() : "window";
                 var r = c.BoundingRectangle;
                 string where = r.IsEmpty || double.IsInfinity(r.Width) ? "" : " @(" + new Box((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height) + ")";
-                Raise("opened", role + " \"" + Fmt.Clip(c.Name ?? "", 80) + "\" in " + ProcName(c.ProcessId) + where);
+                Raise("opened", role + " " + Fmt.Quote(c.Name, 80) + " in " + ProcName(c.ProcessId) + where);
             }
             catch { }
         }
@@ -410,28 +419,33 @@ namespace ClaudeLiveScreen
             bool hasPoint = x != int.MinValue;
             string what = e != null ? e.Line(true) : (hasPoint ? "(" + x + "," + y + ")" : "the focused element");
 
+            string err = Terminal(action, a);
+            if (err != null) return err;
+            long target = last != null && last.Window != null ? last.Window.Handle : 0;
             switch (action)
             {
                 case "click":
                 case "double_click":
                 case "right_click":
                     if (!hasPoint) return "click needs an id or x,y.";
-                    if (!VirtualScreen().Contains(x, y)) return "(" + x + "," + y + ") is off screen.";
-                    Input.Click(x, y, action == "right_click", action == "double_click");
-                    return action.Replace('_', ' ') + "ed " + what;
+                    err = ClickOn(e, target, ref x, ref y, action == "right_click", action == "double_click");
+                    if (err == null) return action.Replace('_', ' ') + "ed " + what;
+                    object cp;   // it's only covered, so press it without the mouse
+                    if (action == "click" && ae != null && ae.TryGetCurrentPattern(InvokePattern.Pattern, out cp)) { ((InvokePattern)cp).Invoke(); return "invoked " + what + ", because something covers it"; }
+                    return err;
                 case "invoke":
                     if (ae == null) return "invoke needs an element id.";
                     object ip;
                     if (ae.TryGetCurrentPattern(InvokePattern.Pattern, out ip)) { ((InvokePattern)ip).Invoke(); return "invoked " + what; }
-                    Input.Click(x, y, false, false);
-                    return "no invoke support, clicked " + what + " instead";
+                    return ClickOn(e, target, ref x, ref y, false, false) ?? "no invoke support, clicked " + what + " instead";
                 case "focus":
                     if (ae == null) return "focus needs an element id.";
                     ae.SetFocus();
                     return "focused " + what;
                 case "set_text":
                 {
-                    string text = Json.GetString(a, "text") ?? "";
+                    bool cut;
+                    string text = Json.GetString(a, "text") ?? "", typed = Guard.Typed(text, out cut);
                     if (ae == null) return "set_text needs an element id.";
                     if (e.Password && !AllowPasswords) return "That is a password field. live-screen never types or reads passwords; the user enters it.";
                     object vp;
@@ -439,27 +453,49 @@ namespace ClaudeLiveScreen
                     { ((ValuePattern)vp).SetValue(text); return "set text of " + what; }
                     ae.SetFocus();
                     Thread.Sleep(60);
-                    if (!AllowPasswords && FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
+                    err = Terminal(action, a) ?? Password(last);
+                    if (err != null) return err;
                     Input.Keys("Ctrl+A");
-                    Input.Type(text);
-                    return "typed into " + what + " (replacing its text)";
+                    Input.Type(typed, InSheet());
+                    return "typed into " + what + " (replacing its text)" + (cut ? LeftOut : "");
                 }
                 case "type":
                 {
-                    string text = Json.GetString(a, "text") ?? "";
+                    bool cut;
+                    string text = Guard.Typed(Json.GetString(a, "text"), out cut);
                     if (e != null && e.Password && !AllowPasswords) return "That is a password field. live-screen never types or reads passwords; the user enters it.";
-                    if (ae != null) { try { ae.SetFocus(); } catch { Input.Click(x, y, false, false); } Thread.Sleep(60); }
-                    else if (hasPoint) { Input.Click(x, y, false, false); Thread.Sleep(60); }
-                    if (!AllowPasswords && FocusedIsPassword()) return "The focused field is a password field. live-screen never types passwords; the user enters it.";
-                    Input.Type(text);
-                    return "typed " + text.Length + " characters into " + what;
+                    if (ae != null)
+                    {
+                        try { ae.SetFocus(); }
+                        catch { err = ClickOn(e, target, ref x, ref y, false, false); if (err != null) return err + " Nothing was typed."; }
+                        Thread.Sleep(60);
+                    }
+                    else if (hasPoint)
+                    {
+                        err = ClickOn(null, target, ref x, ref y, false, false);
+                        if (err != null) return err + " Nothing was typed.";
+                        Thread.Sleep(60);
+                    }
+                    err = Terminal(action, a) ?? Password(last);   // the window in front may be another one by now
+                    if (err != null) return err;
+                    Input.Type(text, InSheet());
+                    return "typed " + text.Length + " characters into " + what + (cut ? LeftOut : "");
                 }
                 case "key":
                 {
                     string keys = Json.GetString(a, "keys") ?? Json.GetString(a, "text") ?? "";
-                    if (ae != null) { try { ae.SetFocus(); } catch { } Thread.Sleep(40); }
-                    string err = Input.Keys(keys);
-                    return err ?? "pressed " + keys;
+                    if (ae != null)
+                    {
+                        try { ae.SetFocus(); }
+                        catch (Exception ex) { return "Couldn't put the keyboard on " + what + " (" + ex.Message.Trim() + "), so " + keys + " was not pressed."; }
+                        Thread.Sleep(40);
+                    }
+                    if (!Guard.KeyIsSafeInPassword(keys))
+                    {
+                        err = Password(last);
+                        if (err != null) return err;
+                    }
+                    return Input.Keys(keys) ?? "pressed " + keys;
                 }
                 case "toggle": return Pattern(ae, TogglePattern.Pattern, what, delegate(object p) { ((TogglePattern)p).Toggle(); }, "toggled");
                 case "expand": return Pattern(ae, ExpandCollapsePattern.Pattern, what, delegate(object p) { ((ExpandCollapsePattern)p).Expand(); }, "expanded");
@@ -468,7 +504,16 @@ namespace ClaudeLiveScreen
                 case "scroll_into_view": return Pattern(ae, ScrollItemPattern.Pattern, what, delegate(object p) { ((ScrollItemPattern)p).ScrollIntoView(); }, "scrolled to");
                 case "scroll":
                 {
-                    if (!hasPoint) { var fg = Foreground(); if (fg == null) return "nothing to scroll"; x = fg.Rect.CX; y = fg.Rect.CY; }
+                    var over = e;
+                    if (!hasPoint)
+                    {
+                        var fg = Foreground();
+                        if (fg == null) return "nothing to scroll";
+                        over = new Element { Rect = fg.Rect };
+                        target = fg.Handle;
+                    }
+                    err = Clear(over, target, ref x, ref y);
+                    if (err != null) return err;
                     int amount = Json.GetInt(a, "amount", -3);
                     Input.Wheel(x, y, amount);
                     return "scrolled " + (amount < 0 ? "down " + (-amount) : "up " + amount) + " at (" + x + "," + y + ")";
@@ -487,11 +532,121 @@ namespace ClaudeLiveScreen
         }
 
         public static bool AllowPasswords;   // set when the owner turned that rule off
+        public static bool NoTerminals;      // set while that rule is on
+        public static int OwnerPid;          // the app that started this, or 0
 
-        static bool FocusedIsPassword()
+        const string LeftOut = ". Left out the line break at the end, because it could send it. Press Enter with the key action if you mean to";
+
+        // Null if it's fine to type where the keyboard is now.
+        static string Password(Snapshot last)
         {
-            try { var f = AutomationElement.FocusedElement; return f != null && f.Current.IsPassword; }
-            catch { return false; }
+            if (AllowPasswords) return null;
+            const string no = "The focused field is a password field. live-screen never types passwords; the user enters it.";
+            for (int i = 0; ; i++)
+            {
+                try
+                {
+                    var f = AutomationElement.FocusedElement;
+                    if (f == null) return null;
+                    if (f.Current.IsPassword) return no;
+                    if (last == null) return null;
+                    string id = Join(f.GetRuntimeId());   // one that was a password box until someone pressed "show"
+                    foreach (var e in last.Elements) if (e.Password && e.RuntimeId == id) return no;
+                    return null;
+                }
+                catch (Exception)
+                {
+                    if (i == 2) return "Couldn't tell whether the keyboard is in a password field, so nothing was typed. Try again, or ask the user to do it.";
+                    Thread.Sleep(60);
+                }
+            }
+        }
+
+        bool InSheet()
+        {
+            var w = Foreground();
+            return w != null && Guard.IsSheet(w.Process, w.Title);
+        }
+
+        static string Join(int[] id)
+        {
+            return id == null ? "" : string.Join(".", Array.ConvertAll(id, delegate(int i) { return i.ToString(CultureInfo.InvariantCulture); }));
+        }
+
+        // The rule against terminals, checked against the window in front right now. Null if it's fine.
+        string Terminal(string action, Dictionary<string, object> a)
+        {
+            if (!NoTerminals) return null;
+            IntPtr h = Native.GetForegroundWindow();
+            uint pid;
+            Native.GetWindowThreadProcessId(h, out pid);
+            string process = h == IntPtr.Zero ? "" : ProcName((int)pid);
+            var cls = new StringBuilder(64);
+            Native.GetClassName(h, cls, cls.Capacity);
+            bool runBox = cls.ToString() == "#32770" && process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+                && Native.FindWindowEx(h, IntPtr.Zero, "ComboBox", null) != IntPtr.Zero;   // the other dialogs of Explorer have no list to type in
+            return Guard.Terminal(process, runBox, action, Json.GetString(a, "keys") ?? Json.GetString(a, "text"));
+        }
+
+        // What is under a point that isn't what Claude means to click, or null if it's fine. target: the window the element is in, or 0.
+        static string Covers(int x, int y, long target)
+        {
+            IntPtr hit = Native.WindowFromPoint(new Native.POINT { X = x, Y = y });
+            IntPtr root = Native.GetAncestor(hit, 2 /*GA_ROOT*/);
+            if (root == IntPtr.Zero || (Native.GetWindowLongPtr(root, -20).ToInt64() & 0x20) != 0) return null;   // nothing, or clicks go through it
+            uint pid, wanted;
+            Native.GetWindowThreadProcessId(root, out pid);
+            if (OwnerPid != 0 && pid == OwnerPid) return "the box that the user talks to you with";
+            if (target == 0 || root.ToInt64() == target || Native.GetAncestor(hit, 3 /*GA_ROOTOWNER*/).ToInt64() == target) return null;
+            Native.GetWindowThreadProcessId(new IntPtr(target), out wanted);
+            if (pid == wanted) return null;   // a menu or a list of the same app
+            var title = new StringBuilder(128);
+            Native.GetWindowText(root, title, title.Capacity);
+            return title.Length > 0 ? "the window " + Fmt.Quote(title.ToString(), 60) : "another window";
+        }
+
+        // Finds a point that can be clicked: the one asked for, or for an element any part of it that is in view. Returns what is wrong, or null.
+        static string Clear(Element e, long target, ref int x, ref int y)
+        {
+            if (e == null)
+            {
+                if (!Native.OnScreen(x, y)) return "(" + x + "," + y + ") is off screen.";
+                string over = Covers(x, y, 0);   // with plain coordinates Claude may mean any window, just never its own box
+                return over == null ? null : "(" + x + "," + y + ") is under " + over + ", so nothing was clicked. Use an element id with invoke, or scroll it into view.";
+            }
+            string covered = null;
+            foreach (var p in Guard.Spots(e.Rect))
+            {
+                if (!Native.OnScreen(p.Key, p.Value)) continue;
+                string over = Covers(p.Key, p.Value, target);
+                if (over == null) { x = p.Key; y = p.Value; return null; }
+                covered = covered ?? over;
+            }
+            return covered == null ? "That is off screen. Try scroll_into_view first." : "That is under " + covered + ", so nothing was clicked. Try invoke, scroll it into view, or use the keyboard.";
+        }
+
+        static string ClickOn(Element e, long target, ref int x, ref int y, bool right, bool dbl)
+        {
+            string err = Clear(e, target, ref x, ref y);
+            if (err == null) Input.Click(x, y, right, dbl);
+            return err;
+        }
+
+        public string ReadAll(Element e)
+        {
+            const int max = 20000;
+            var ae = e.Native as AutomationElement;
+            string best = e.Name ?? "";
+            if (ae != null)
+            {
+                if (ae.Current.IsPassword) return "";
+                object p;
+                string s = null;
+                if (ae.TryGetCurrentPattern(TextPattern.Pattern, out p)) s = ((TextPattern)p).DocumentRange.GetText(max);
+                if (string.IsNullOrEmpty(s) && ae.TryGetCurrentPattern(ValuePattern.Pattern, out p)) s = ((ValuePattern)p).Current.Value;
+                if (!string.IsNullOrEmpty(s)) best = s;
+            }
+            return best.Length > max ? best.Substring(0, max) + "\u2026" : best;
         }
     }
 
@@ -501,14 +656,14 @@ namespace ClaudeLiveScreen
     {
         public static void Click(int x, int y, bool right, bool dbl)
         {
-            Native.SetCursorPos(x, y);
+            Native.SetCursorPos(x, y);   // some apps want to see the mouse arrive first
             Thread.Sleep(30);
             if (Native.GetSystemMetrics(23 /*SWAPBUTTON*/) != 0) right = !right;   // SendInput presses physical buttons
             uint down = right ? 0x0008u : 0x0002u, up = right ? 0x0010u : 0x0004u;
             int times = dbl ? 2 : 1;
             for (int i = 0; i < times; i++)
             {
-                Send(Mouse(down, 0), Mouse(up, 0));
+                Send(MoveTo(x, y), Mouse(down, 0), Mouse(up, 0));   // in one go, so a nudge of the real mouse can't come in between
                 if (dbl) Thread.Sleep(40);
             }
         }
@@ -520,12 +675,18 @@ namespace ClaudeLiveScreen
             Send(Mouse(0x0800 /*WHEEL*/, notches * 120));
         }
 
-        public static void Type(string text)
+        public static void Type(string text, bool sheet)
         {
             var list = new List<Native.INPUT>();
             foreach (char c in text)
             {
-                if (c == '\n') { list.Add(Key(0x0D, false)); list.Add(Key(0x0D, true)); continue; }
+                if (c == '\n')   // Shift+Enter, because Enter alone sends the message in most chats
+                {
+                    if (!sheet) list.Add(Key(0x10, false));
+                    list.Add(Key(0x0D, false)); list.Add(Key(0x0D, true));
+                    if (!sheet) list.Add(Key(0x10, true));
+                    continue;
+                }
                 if (c == '\r') continue;
                 list.Add(Uni(c, false));
                 list.Add(Uni(c, true));
@@ -590,6 +751,14 @@ namespace ClaudeLiveScreen
             return null;
         }
 
+        static Native.INPUT MoveTo(int x, int y)
+        {
+            var i = Mouse(0x0001u | 0x8000u | 0x4000u, 0);   // MOVE, ABSOLUTE, over all screens
+            i.U.mi.dx = Guard.Absolute(x, Native.GetSystemMetrics(76), Native.GetSystemMetrics(78));
+            i.U.mi.dy = Guard.Absolute(y, Native.GetSystemMetrics(77), Native.GetSystemMetrics(79));
+            return i;
+        }
+
         static Native.INPUT Mouse(uint flags, int data)
         {
             var i = new Native.INPUT { type = 0 };
@@ -627,6 +796,7 @@ namespace ClaudeLiveScreen
     public static class Native
     {
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -643,6 +813,12 @@ namespace ClaudeLiveScreen
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr h);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint flags);
+        public static bool OnScreen(int x, int y) { return MonitorFromPoint(new POINT { X = x, Y = y }, 0) != IntPtr.Zero; }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint kind);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int max);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);

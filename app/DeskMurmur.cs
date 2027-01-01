@@ -39,12 +39,14 @@ static class Program {
             args.AddRange(options);
             return Py_Main(args.Count, args.ToArray());
         }
-        catch (DllNotFoundException) {
-            const string page = "https://github.com/choclateoreo/deskmurmur#what-you-need";
-            if (MessageBox.Show("DeskMurmur can't start, because Python is missing or was moved.\n\nGet it here, then open Install.cmd again:\n" + page + "\n\nOpen that page now?",
-                    "DeskMurmur", MessageBoxButtons.YesNo, MessageBoxIcon.Error) == DialogResult.Yes) System.Diagnostics.Process.Start(page);
-            return 1;
-        }
+        catch (DllNotFoundException) { return NoPython("is missing or was moved"); }
+        catch (BadImageFormatException) { return NoPython("is the one for ARM, and this needs the one for Intel and AMD (x64)"); }
         finally { tray.Visible = false; }
+    }
+    static int NoPython(string why) {
+        const string page = "https://github.com/choclateoreo/deskmurmur#what-you-need";
+        if (MessageBox.Show("DeskMurmur can't start, because Python " + why + ".\n\nGet it here, then open Install.cmd again:\n" + page + "\n\nOpen that page now?",
+                "DeskMurmur", MessageBoxButtons.YesNo, MessageBoxIcon.Error) == DialogResult.Yes) System.Diagnostics.Process.Start(page);
+        return 1;
     }
 }

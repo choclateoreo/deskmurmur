@@ -21,7 +21,7 @@ namespace ClaudeLiveScreen
         public bool ChannelPush = false;     // push changes into an idle session (needs the channels dev flag)
         public bool NotifyOverlay = true;    // show the Claude Cursor overlay on screen_act clicks
         public int OverlayPort = 47321;
-        public int IdleStopMinutes = 10;     // stop watching after this long with no screen tool calls
+        public int IdleStopSeconds = 30;     // stop watching after this long with no screen tool calls
         public bool DebugLog = false;
 
         public static string Dir
@@ -57,7 +57,7 @@ namespace ClaudeLiveScreen
             ChannelPush = Json.GetBool(d, "channelPush", ChannelPush);
             NotifyOverlay = Json.GetBool(d, "notifyOverlay", NotifyOverlay);
             OverlayPort = Clamp(Json.GetInt(d, "overlayPort", OverlayPort), 1024, 65535);
-            IdleStopMinutes = Clamp(Json.GetInt(d, "idleStopMinutes", IdleStopMinutes), 1, 1440);
+            IdleStopSeconds = Clamp(Json.GetInt(d, "idleStopSeconds", IdleStopSeconds), 5, 86400);
             DebugLog = Json.GetBool(d, "debugLog", DebugLog);
         }
 
@@ -76,7 +76,7 @@ namespace ClaudeLiveScreen
             d["channelPush"] = ChannelPush;
             d["notifyOverlay"] = NotifyOverlay;
             d["overlayPort"] = OverlayPort;
-            d["idleStopMinutes"] = IdleStopMinutes;
+            d["idleStopSeconds"] = IdleStopSeconds;
             d["debugLog"] = DebugLog;
             return d;
         }

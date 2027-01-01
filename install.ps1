@@ -5,6 +5,8 @@ $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell downloads very sl
 $result = "$HOME\deskmurmur-setup.txt"  # tells Claude how it went, when Claude started this
 $page = 'https://github.com/choclateoreo/deskmurmur#what-you-need'
 $modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1'
+# DeskMurmur runs on a Claude plan. With one of these set, Claude Code would say you're signed in and use (and bill) that instead.
+Remove-Item Env:ANTHROPIC_API_KEY, Env:ANTHROPIC_AUTH_TOKEN, Env:ANTHROPIC_BASE_URL -ErrorAction SilentlyContinue  # for this window only
 $models = @(  # the quick one listens for "Hey Claude", the better one hears requests
     @{ File = 'model.bin'; Name = 'ggml-tiny.en.bin'; MB = 78; Hash = '921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f' }
     @{ File = 'base.bin'; Name = 'ggml-base.en.bin'; MB = 148; Hash = 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002' }
@@ -14,8 +16,8 @@ function Quietly([scriptblock]$command) {  # Windows PowerShell treats anything 
     $ErrorActionPreference = 'Continue'
     try { & $command 2>$null } catch { }  # a broken program found on this PC must not stop the search for a good one
 }
-function Find-Python {
-    $check = "import sys,os,tkinter,winsound; d=sys.base_prefix; n='python%d%d.dll'%sys.version_info[:2]; ok=sys.version_info>=(3,9) and sys.maxsize>2**32 and 'WindowsApps' not in d and os.path.exists(os.path.join(d,n)); print(ascii(d)[1:-1]+'|'+n if ok else '')"
+function Find-Python {  # the one for Intel and AMD, which also runs on an ARM PC: the app is built for it
+    $check = "import sys,os,sysconfig,tkinter,winsound; d=sys.base_prefix; n='python%d%d.dll'%sys.version_info[:2]; ok=sys.version_info>=(3,9) and sysconfig.get_platform()=='win-amd64' and 'WindowsApps' not in d and os.path.exists(os.path.join(d,n)); print(ascii(d)[1:-1]+'|'+n if ok else '')"
     $places = @(Get-Command python -All -ErrorAction SilentlyContinue | Where-Object Source -notlike '*WindowsApps*' | ForEach-Object Source) +
         @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:LOCALAPPDATA\Python\pythoncore-3*\python.exe", "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | ForEach-Object FullName)
     foreach ($exe in $places) {
@@ -72,7 +74,10 @@ try {
         Write-Host "`ny = install them for me with winget, Microsoft's installer`nn = show me the download page"
         if ((Read-Host 'Install them now? (y/n)') -notmatch '^y' -or -not (Get-Command winget -ErrorAction SilentlyContinue)) { Stop-Missing }
         $ids = @{ Python = 'Python.Python.3.12'; FFmpeg = 'Gyan.FFmpeg'; Claude = 'Anthropic.ClaudeCode' }
-        foreach ($name in $needed) { winget install --id $ids[($name -split ' ')[0]] --exact --source winget --accept-source-agreements --accept-package-agreements }
+        foreach ($name in $needed) {
+            $kind = if ($name -like 'Python*') { '--architecture', 'x64' } else { @() }
+            winget install --id $ids[($name -split ' ')[0]] --exact --source winget --accept-source-agreements --accept-package-agreements $kind
+        }
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
         if (Get-Missing) { Stop-Missing }
     }

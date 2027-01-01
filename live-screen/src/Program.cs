@@ -1,6 +1,8 @@
 // Claude Live Screen for Windows - entry point.
 //
 //   ClaudeLiveScreen.exe mcp                 MCP server for Claude Code (stdio)
+//       --allow-passwords   may type into password boxes     --no-terminals   refuses the Run box and typing in terminals
+//       --owner PID         the app that started it, whose window it never clicks
 //   ClaudeLiveScreen.exe watch [--seconds N] one line per screen change (for Claude Code's Monitor tool)
 //   ClaudeLiveScreen.exe now                 print the text view of the screen once
 //   ClaudeLiveScreen.exe selftest            check every part on this PC and print costs
@@ -34,8 +36,7 @@ namespace ClaudeLiveScreen
                 switch (mode)
                 {
                     case "mcp":
-                        WinScreen.AllowPasswords = Array.IndexOf(args, "--allow-passwords") > 0;
-                        return RunMcp();
+                        return RunMcp(args);
                     case "watch": return RunWatch(args);
                     case "now": return RunNow();
                     case "selftest": return RunSelfTest();
@@ -130,9 +131,14 @@ namespace ClaudeLiveScreen
             return 0;
         }
 
-        static int RunMcp()
+        // mcp [--allow-passwords] [--no-terminals] [--owner <process id of the app that started this>]
+        static int RunMcp(string[] args)
         {
-            Native.MakeDpiAware();
+            Native.MakeDpiAware();   // before anything touches WinScreen, which loads UI Automation
+            WinScreen.AllowPasswords = Has(args, "--allow-passwords");
+            WinScreen.NoTerminals = Has(args, "--no-terminals");
+            int owner = Array.IndexOf(args, "--owner");
+            if (owner > 0 && owner + 1 < args.Length) int.TryParse(args[owner + 1], out WinScreen.OwnerPid);
             var cfg = Config.Load();
             var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
             var server = new McpServer(new WinScreen(cfg), cfg, input, Out);
@@ -244,7 +250,7 @@ namespace ClaudeLiveScreen
                 }
                 catch (Exception ex) { fails++; Out.WriteLine("UI text model: FAILED " + ex.Message); }
             }
-            Out.WriteLine("Other windows: " + s.TopWindows(20).Count);
+            Out.WriteLine("Other windows: " + s.TopWindows(20, false).Count);
 
             try
             {

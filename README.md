@@ -2,7 +2,7 @@
 
 Say **"Hey Claude, open Notepad and type hello"** and Claude does it on your Windows PC.
 
-DeskMurmur is a small voice box that sits on top of your screen. It uses the Claude subscription you already have, through Claude Code. There is no extra fee and no API key.
+DeskMurmur is a small voice box that sits on top of your screen. It uses the Claude subscription you already have, through Claude Code. There is no extra fee and no API key. If this PC has one set for other programs, DeskMurmur doesn't use it.
 
 ![The DeskMurmur box showing a reply](docs/box.png)
 
@@ -54,13 +54,15 @@ The app is built on your PC from the source in this repo.
 | To | Do this |
 |---|---|
 | Open the box | Say "Hey Claude" or "Hey Jarvis" and what you want, press Ctrl+Alt+T, or open the app |
-| Ask or answer while the box is open | Just talk. An orange edge means it is listening. If you pause to think, go on within about three seconds and it adds that to your request |
+| Ask or answer while the box is open | Just talk. The dots spin and open up with your voice, and a pink edge means it is listening. If you pause to think, go on within about three seconds and it adds that to your request. Once it is already clicking or typing, what you add waits until it's done, unless it starts with something like "no" or "stop" |
+| Type instead | Press **Type** |
 | Change your mind | Say "Hey Claude" again while it works |
 | Copy an answer | Press **Copy**, or select part of it and press Ctrl+C |
-| Have it talk | Menu > Read answers out loud, and pick a voice. Talk over it or say "stop" to interrupt |
+| Have it talk | Menu > Read answers out loud, and pick a voice. Talk over it or say "stop" to interrupt. A word or two that it just said itself doesn't count until it has finished talking, so that it can't answer its own question |
 | Move the box | Drag it by its background. It snaps to corners and the middle, remembers its place, and opens on the screen you are using |
 | Stop it, and stop listening | Press Ctrl+Alt+T, or the Stop button. Talk or "Hey Claude" starts it again |
-| Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute |
+| See how it's going after you closed the box | Press Ctrl+Alt+T. That only shows it |
+| Put it away | Close. It waits for "Hey Claude" from the ^ arrow by the clock. If "Hey Claude" opened the box, it closes by itself after a quiet minute. If Claude has a question, the box comes back with the microphone off: press Talk to answer |
 | Turn "Hey Claude" off, change microphone, choose who answers, or quit | Menu |
 | Change its rules, or tell it how to act | Menu > Rules and instructions |
 
@@ -100,10 +102,10 @@ If you added it as a Claude Code plugin, run `/plugin marketplace update deskmur
 
 ## Read this before you use it
 
-- **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords, unless you [change its rules](#rules-and-instructions). Those are instructions to an AI, not a hard lock. Watch it.
+- **It clicks and types on your PC without asking each time.** It is told to ask before it sends, deletes, installs or submits anything, and never to buy things or type passwords, unless you [change its rules](#rules-and-instructions). Those are instructions to an AI, not a hard lock. Watch it. Two have a lock behind them as well: it can't type or press Ctrl+V in password boxes that Windows marks as one, and it can't open the Run box or type in a terminal window. Clever ways around the second, such as the search box of the Start menu, are still up to the AI.
 - **Anyone your microphone can hear can give it orders,** including a video on your speakers. While the box is open nobody has to say "Hey Claude", and a "yes" it overhears could count as your answer. It is told to ignore talk that is not meant for it, but it can get that wrong. Press Stop or Close when that matters.
 - Text on your screen could try to trick the AI. Don't use it around things you can't afford to get wrong.
-- The bar next to "Listening" moves when it hears you. If it stays empty, check the microphone under Menu. If the microphone drops out, the box opens it again within about ten seconds.
+- The dots move when it hears you. If they stay small, check the microphone under Menu. If the microphone drops out, the box opens it again within about ten seconds.
 - It understands English only, and can mishear words, mostly when there is noise. If it hears badly, pick the microphone closest to your mouth under Menu.
 - It reads normal apps well, and games badly.
 
@@ -112,12 +114,12 @@ If you added it as a Claude Code plugin, run `/plugin marketplace update deskmur
 - Your voice is turned into text on your PC, on the graphics card if that is quicker. Sound is never saved or uploaded.
 - Answers are read out loud by the voices that come with Windows, so that text stays on your PC too. Claude's own voices only work in Anthropic's apps.
 - **While the box is open and listening, everything it hears goes to Claude as text,** including other people in the room. While it is closed, only what you say after the wake phrase does.
-- Claude also gets the screen text and small pictures it looks at to do the job.
+- Claude also gets the screen text and small pictures it looks at to do the job. It stops watching the screen about half a minute after its last look.
 - With a free model from Ollama, all of that stays on your PC. DeskMurmur doesn't offer Ollama's cloud models.
 - If Claude Code has saved memory notes about you on your PC, DeskMurmur gives the newest ones to Claude so it knows you. They are read at start and never copied or put in this repo.
 - A few times a day the app asks GitHub for the newest version number. Nothing about you is sent, though GitHub sees your internet address, as with any website.
 - DeskMurmur has no server, no account and no tracking. Claude Code handles the sign-in, and DeskMurmur never sees your password.
-- Claude Code keeps its usual chat history on your PC.
+- Claude Code keeps its usual chat history on your PC. **Uninstall.cmd** asks whether to delete the part from DeskMurmur.
 
 ## Usage
 
@@ -127,9 +129,9 @@ Waiting for "Hey Claude" uses none of your plan. Requests do, and so does backgr
 
 microphone → FFmpeg's Whisper filter → Claude Code → `live-screen` (Windows UI Automation: reads the screen as text, clicks, types)
 
-- `app/talk.pyw`: the box, wake phrase and requests. `python talk.pyw --selftest` in the installed folder checks the parts.
+- `app/talk.pyw`: the box, wake phrase and requests. `app/flock.py` draws its moving icon. `python talk.pyw --selftest` in the installed folder checks the parts.
 - `app/DeskMurmur.cs`: the Windows app and its icon by the clock
-- `live-screen/`: Claude Live Screen, which lets Claude see and use the screen. Install.cmd builds it for you
+- `live-screen/`: Claude Live Screen, which lets Claude see and use the screen. Install.cmd builds it for you. Its tests are in `live-screen/tests`
 
 Remove it with **Uninstall.cmd**.
 

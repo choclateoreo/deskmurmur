@@ -131,11 +131,13 @@ namespace ClaudeLiveScreen
                     "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -Path \"" + tmp + "\"");
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
+                psi.RedirectStandardInput = true;   // or it waits on the pipe that Claude's requests come through
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 using (var p = Process.Start(psi))
                 {
+                    p.StandardInput.Close();
                     var errTask = p.StandardError.ReadToEndAsync();
                     var outTask = p.StandardOutput.ReadToEndAsync(); // a blocking read here would defeat the timeout below
                     if (!p.WaitForExit(30000)) { try { p.Kill(); p.WaitForExit(5000); } catch { } error = "PowerShell OCR timed out"; return null; }
