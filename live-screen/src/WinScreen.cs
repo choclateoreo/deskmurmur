@@ -455,6 +455,8 @@ namespace ClaudeLiveScreen
                     Thread.Sleep(60);
                     err = Terminal(action, a) ?? Password(last);
                     if (err != null) return err;
+                    // not by pressing Delete here: in a list of files or a spreadsheet that would delete all of it
+                    if (typed.Length == 0) return "This can't be emptied with set_text, so nothing was changed. If it is a text box, click in it, then press Ctrl+A and Delete.";
                     Input.Keys("Ctrl+A");
                     Input.Type(typed, InSheet());
                     return "typed into " + what + " (replacing its text)" + (cut ? LeftOut : "");
@@ -585,6 +587,7 @@ namespace ClaudeLiveScreen
             Native.GetClassName(h, cls, cls.Capacity);
             bool runBox = cls.ToString() == "#32770" && process.Equals("explorer", StringComparison.OrdinalIgnoreCase)
                 && Native.FindWindowEx(h, IntPtr.Zero, "ComboBox", null) != IntPtr.Zero;   // the other dialogs of Explorer have no list to type in
+            if (cls.ToString() == "ConsoleWindowClass") process = "conhost";   // it goes by the program in it, such as python or ssh
             return Guard.Terminal(process, runBox, action, Json.GetString(a, "keys") ?? Json.GetString(a, "text"));
         }
 

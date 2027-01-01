@@ -160,11 +160,11 @@ def local_models():
 def yes_or_no(text):
     """True for yes, False for no, None for anything else, such as a new request that starts with one of these words."""
     words = re.findall(r"[a-z']+", text.lower())
-    extra = {"please", "thanks", "thank", "you", "switch", "to", "the", "it", "that", "set", "up", "one", "free", "local", "model", "now"}
+    extra = {"please", "thanks", "thank", "you", "switch", "to", "the", "it", "that", "set", "up", "one", "free", "local", "model", "now", "a", "an", "ai"}
     yes, no = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go", "ahead", "do"}, {"no", "nope", "nah", "not", "never", "mind", "don't"}
-    if not words or not set(words) <= yes | no | extra or words[-1] in ("to", "the"):
+    if not words or not set(words) <= yes | no | extra or words[-1] in ("to", "the", "a", "an"):
         return None
-    return False if no & set(words) else True if (yes | {"please", "switch"}) & set(words[:1]) else None
+    return False if no & set(words) else True if (yes | {"please", "switch", "set"}) & set(words[:1]) else None
 
 
 def voices():
@@ -364,6 +364,7 @@ class Ears:
                 self.hear(chunk)
             proc.kill()
             proc.wait()
+            self.cutter.reset()  # the rest of a half sentence never comes, and the box would wait for it
             if self.on.is_set() and mic == self.mic:
                 if not lost:
                     lost = True
@@ -563,7 +564,8 @@ class Waiting:
 
 def plan_only(env):
     """Without the variables that make Claude Code use an API key or another service, which cost money on top of the plan."""
-    return {k: v for k, v in env.items() if k.upper() not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")}
+    return {k: v for k, v in env.items() if k.upper() not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+            and not k.upper().startswith("CLAUDE_CODE_USE_")}  # Bedrock, Vertex, Foundry and others
 
 
 class Claude:
@@ -623,10 +625,9 @@ class Claude:
                    "--setting-sources", ""]
         if self.session:
             command += ["--resume", self.session]
-        env = {**os.environ, "ANTHROPIC_BASE_URL": OLLAMA, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
+        env = {**plan_only(os.environ), "ANTHROPIC_BASE_URL": OLLAMA, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
                "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-               # settings of this PC that would send it to a cloud or a proxy after all
-               "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": "", "CLAUDE_CODE_USE_FOUNDRY": "", "NO_PROXY": "127.0.0.1"} if self.local else plan_only(os.environ)
+               "NO_PROXY": "127.0.0.1"} if self.local else plan_only(os.environ)
         self.proc = subprocess.Popen(command, cwd=HERE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                      creationflags=NO_WINDOW)
@@ -948,7 +949,8 @@ class Box:
                                           creationflags=subprocess.CREATE_NEW_CONSOLE)
             threading.Thread(target=wait, args=(self.guide,), daemon=True).start()
         self.wanted = request or self.wanted  # the window may have been open already, from the Menu
-        self.rest("Follow the steps in the window that opened. I'll tell you here when it's ready.")
+        text = "Follow the steps in the window that opened. I'll tell you here when it's ready."
+        self.notice(text) if self.state == "working" else self.rest(text)  # from the Menu while it works: Stop must still stop it
 
     def change(self):
         """Use the chosen one from now on, in a new chat."""
@@ -1227,8 +1229,8 @@ class Box:
                         self.claude.stop()
                         self.rest(f"Something went wrong: {error}. Please try again.")
         if self.woken and self.state in ("idle", "listening") and time.monotonic() > self.leave and not self.ears.cutter.words:
-            if self.root.winfo_containing(*self.root.winfo_pointerxy()):
-                self.leave = time.monotonic() + 10  # the mouse is on it, so someone is reading or copying
+            if self.root.winfo_containing(*self.root.winfo_pointerxy()) or self.typing.winfo_manager() and self.entry.get():
+                self.leave = time.monotonic() + 10  # the mouse is on it or something is typed in it, so someone is using it
             else:
                 self.hide()
         if self.visible:
@@ -1283,7 +1285,7 @@ class Box:
                 self.ears.trim, self.mixed = extra[1], self.job
         elif kind == "captured" and mine and self.state == "listening":
             self.set_state("hearing")
-        elif kind == "heard" and self.state != "idle" and (mine or extra == self.job - 1 and self.state in ("listening", "hearing")):
+        elif kind == "heard" and self.state != "idle" and (mine or extra == self.job - 1 and self.state in ("listening", "hearing", "speaking")):
             over = extra == self.spoken[1]
             if over and only_itself(text, self.spoken[0]):
                 return  # its own voice from the speakers
@@ -1301,7 +1303,8 @@ class Box:
                 elif words:  # you went on after a pause, so start again with all of it; it was said in time, even if the text took longer
                     self.claude.stop()
                     self.set_state("hearing")
-                    self.send(words if request else " ".join(x for x in (self.request, self.later, words) if x), max(self.parts - 1, 0))
+                    self.send(words if request else " ".join(x for x in (self.request, self.later, words) if x), max(self.parts - 1, 0),
+                              more=request is None)  # in the same chat, which knows what was already clicked and typed
             elif words:
                 rest = self.offer and request is None and extra < self.offer[2]  # the end of the request that hit the limit
                 self.send(f"{self.offer[0]} {words}" if rest else words, PIECES if extra != self.mixed else 0,  # after that it would be the TV
@@ -1673,12 +1676,50 @@ def check_listening():
         assert corner == ((x, y) if spot == [0, 0] else (x + wide, y + high)) and 300 < high < 976, (x, y, wide, high)
     box.local.set(PLAN)
     box.change()
+    stops, box.claude.stop = [], lambda forget=False: stops.append(forget)
+    box.toggle() if box.state == "idle" else None
+    hear("Hey Claude, write to Sam")
+    box.handle("step", "acted", MAX_CONTEXT + 1)
+    stops.clear()
+    hear("No, to Pam")
+    assert stops == [False] and sent[-1] == "write to Sam No, to Pam"  # the same chat, which knows what was already done
+    box.context = 0
+    global subprocess
+    real_subprocess, subprocess = subprocess, Fake(Popen=lambda *_, **__: Fake(poll=lambda: 0), CREATE_NEW_CONSOLE=0)
+    del box.set_up
+    box.guide = None
+    box.set_up()  # from the Menu, while it works
+    subprocess = real_subprocess
+    assert box.state == "working"
+    stops.clear()
+    box.toggle()
+    assert stops == [False] and box.state == "idle"  # Stop still stops it
+    box.voices, box.settings["voice"] = {"Test": "id"}, "Test"
+    box.toggle()
+    hear("What time is it")
+    box.handle("done", "It is noon.", 0)
+    box.handle("heard", "and set a timer", box.job - 1)  # said before the answer, turned into text after it
+    assert box.state == "working" and sent[-1] == "and set a timer"
+    box.settings["voice"] = ""
+    box.handle("done", "Done.", 0)
+    box.woken, box.leave = True, 0
+    box.root.winfo_containing = nothing  # the mouse is somewhere else
+    box.typing.pack()
+    box.entry.insert(0, "half a sent")
+    box.look()
+    assert box.visible  # never goes away while you type
+    box.typing.pack_forget()
+    box.leave = 0
+    box.look()
+    assert not box.visible
     assert box.claude.local == ""  # Claude's own menu line, whose value was once taken for a model's name
     chime = real[2]
     box.root.destroy()
 
 
 def selftest():
+    from types import SimpleNamespace as Fake
+    global subprocess
     check_listening()
     for name, (_, on, off) in RULES.items():  # each switch changes its own rule and nothing else
         changed = prompt({"rules": {name: False}, "instructions": "Be funny."})
@@ -1710,7 +1751,7 @@ def selftest():
     assert read_event({"type": "system", "subtype": "api_retry", "attempt": 3, "max_retries": 10}) == ("retry", "3 of 10", 0)
     act = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__live-screen__screen_act"}]}}
     assert read_event(act) == ("step", "acted", 0)
-    assert plan_only({"ANTHROPIC_API_KEY": "x", "Anthropic_Base_Url": "x", "PATH": "y"}) == {"PATH": "y"}
+    assert plan_only({"ANTHROPIC_API_KEY": "x", "Anthropic_Base_Url": "x", "CLAUDE_CODE_USE_BEDROCK": "1", "PATH": "y"}) == {"PATH": "y"}
     for text, question in {"Send it?": True, 'Which one? "A" or "B".': True, "Ready? I can start now.": True, 'The page is titled "What is love?"': False,
                            "It's at example.com/a?b=c now.": False, 'Should I send "Are you free?"': True, "Delete it?!": True, "Sam's file is called 'why?'": False, "Done.": False}.items():
         assert asks(text) is question, text
@@ -1729,13 +1770,21 @@ def selftest():
                           ("How long should the timer be? 10.", "How long should the timer be?"), ("Do not delete the report and the photos", "Do you want me to delete the report?")):
         assert not only_itself(heard, spoken), heard
     assert between("has three pages stop and a", report) == ["stop"] and between("Stop.", report) == ["Stop."]
-    for text, means in {"Yes.": True, "Okay, switch to it.": True, "Switch to the free one.": True, "No, thanks.": False, "Okay, never mind.": False,
-                        "Go to YouTube.": None, "Switch to Chrome.": None, "No, open Notepad.": None, "Okay, what time is it?": None, "": None}.items():
+    for text, means in {"Yes.": True, "Okay, switch to it.": True, "Switch to the free one.": True, "Set it up.": True, "Set up a free AI.": True, "No, thanks.": False, "Okay, never mind.": False,
+                        "Go to YouTube.": None, "Switch to Chrome.": None, "No, open Notepad.": None, "Set a timer.": None, "Set up a": None, "Okay, what time is it?": None, "": None}.items():
         assert yes_or_no(text) is means, text
-    ears = Ears(None, None, None)
+    ears = Ears(None, None, lambda _: None)
     ears.proc = stuck = subprocess.Popen(["powershell", "-NoProfile", "-Command", "Start-Sleep 60"], creationflags=NO_WINDOW)
     ears.fed -= STALL  # nothing came from the microphone for so long
     stuck.wait(timeout=5)  # so it is ended, and run() opens it again
+    loud, real = [array.array("h", [9000] * (CHUNK // 2)).tobytes()] * 3, subprocess
+    off = lambda *_: None
+    subprocess = Fake(PIPE=0, DEVNULL=0, Popen=lambda *_, **__: Fake(stdout=Fake(read=lambda _: loud.pop() if loud else b""), poll=lambda: 0, kill=off, wait=off, terminate=off))
+    ears.listen(True, "test")  # a microphone that is lost in the middle of a word
+    time.sleep(1)
+    ears.listen(False, None)
+    subprocess = real
+    assert not loud and not ears.cutter.words  # or the box would wait for the end of it
     for text, request in {"Hey Claude.": "", "Hey, cloud, open Notepad.": "open Notepad.", "Yeah. Hey Jarvis, stop": "stop",
                           "I told Claude to do it.": None, "The cloud is gray.": None, "Hey, close the door.": None,
                           "Okay. Cloud storage is full.": None, "Hey Claude's idea is good.": None}.items():

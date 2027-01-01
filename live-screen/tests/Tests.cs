@@ -446,6 +446,10 @@ public static class Tests
         Check(Guard.Terminal("notepad", false, "type", null) == null && Guard.Terminal("chrome", false, "key", "Ctrl+R") == null && Guard.Terminal("", false, "key", "Win") == null, "the rest is fine");
 
         Check(Guard.IsSheet("EXCEL", "") && Guard.IsSheet("chrome", "Budget - Google Sheets - Google Chrome") && !Guard.IsSheet("slack", "general") && !Guard.IsSheet(null, null), "spreadsheets");
+        foreach (var title in new[] { "sales.xlsx - Excel", "sales.xlsx - Microsoft Excel Online - Google Chrome", "sales.xlsx - WPS Office", "sales.xlsx - ONLYOFFICE", "sales.xlsx", "Plan - LibreOffice Calc" })
+            Check(Guard.IsSheet("x", title), "a spreadsheet: " + title);
+        foreach (var title in new[] { "Fix sales.xlsx formulas - Claude - Google Chrome", "budget.xlsx | Q3 review - Discord", "Google Sheets formula help - Claude - Google Chrome", "Microsoft Excel pivot help - ChatGPT - Google Chrome" })
+            Check(!Guard.IsSheet("chrome", title), "a chat about one, where a plain Enter would send: " + title);
 
         bool exact = true;   // Windows turns it back into a pixel by rounding down
         foreach (var s in new[] { new[] { 0, 1920 }, new[] { -1920, 4480 }, new[] { -2560, 7680 }, new[] { 0, 1366 } })

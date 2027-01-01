@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace ClaudeLiveScreen
@@ -407,10 +408,12 @@ namespace ClaudeLiveScreen
             "mintty", "alacritty", "wezterm-gui", "ConEmu", "ConEmu64", "Hyper", "Tabby", "putty", "kitty", "ubuntu" };
 
         // In a spreadsheet Shift+Enter goes up a cell, so there a line break has to be a plain Enter.
+        // Not in a chat about one, such as "Fix sales.xlsx - Claude", where that would send the message.
         public static bool IsSheet(string process, string title)
         {
             process = (process ?? "").ToLowerInvariant(); title = title ?? "";
-            return process == "excel" || title.EndsWith("LibreOffice Calc", StringComparison.Ordinal) || title.Contains("Google Sheets") || title.Contains(".xlsx") || title.Contains("Microsoft Excel");
+            return process == "excel" || title.EndsWith("LibreOffice Calc", StringComparison.Ordinal)
+                || Regex.IsMatch(title, @"\.xlsx$| - (Google Sheets|Microsoft Excel|Excel|WPS Office|ONLYOFFICE)\b", RegexOptions.IgnoreCase);
         }
 
         public const string NoTerminal = "The owner's rules don't allow terminals or the Run box, so nothing was done. Tell them if that is the only way.";
